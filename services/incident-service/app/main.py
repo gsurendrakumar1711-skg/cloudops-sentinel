@@ -14,6 +14,7 @@ from app.core.logging import configure_logging
 from app.db.session import SessionLocal
 from app.observability.metrics import REGISTRY, set_application_info
 from app.observability.middleware import RequestContextMiddleware
+from app.recovery.policies import ensure_recovery_policies
 from app.services.alert_processor import ensure_booking_service
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,11 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         if settings.incident_environment == "development":
             with SessionLocal() as db:
                 ensure_booking_service(db, settings.incident_environment)
+                ensure_recovery_policies(db)
+                db.commit()
+        else:
+            with SessionLocal() as db:
+                ensure_recovery_policies(db)
                 db.commit()
         yield
 
@@ -40,7 +46,8 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         title="CloudOps Sentinel Incident Service",
         version=settings.incident_service_version,
         description=(
-            "Sprint 3 incident-management foundation. Manual lifecycle APIs are "
+            "Sprint 4 deterministic diagnostics and manual recovery foundation. "
+            "Manual lifecycle, diagnostics, and recovery APIs are "
             "unauthenticated for isolated local development and require authentication "
             "and RBAC before production use."
         ),

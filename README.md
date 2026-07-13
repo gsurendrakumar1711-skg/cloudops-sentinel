@@ -1,37 +1,44 @@
 # CloudOps Sentinel
 
-CloudOps Sentinel is a travel-domain Site Reliability Engineering platform for service monitoring, incident triage, and future controlled recovery. Sprint 3 connects the existing booking workload and observability stack to Alertmanager and a durable incident-management service.
+CloudOps Sentinel is a travel-domain SRE platform for monitoring, incident triage, deterministic diagnostics, and controlled local recovery. Sprint 4 connects durable incidents to L1 evidence, L2 probable-cause rules, recovery-policy selection, one manually approved allowlisted restart, post-action verification, and an updated audit timeline.
 
-## Sprint 3 architecture
+## Sprint 4 architecture
 
 ```text
 booking-service -> PostgreSQL
        |
        v
-   Prometheus -> Alertmanager -> incident-service -> PostgreSQL incident_management schema
-       |
-       v
-     Grafana
+   Prometheus -> Alertmanager -> incident-service -> incident_management schema
+       |                              |       |
+       v                              |       +-> diagnostic checks/classifier/policies
+    Grafana                           |
+                                      +-> recovery-agent -> Docker Engine
+                                              |
+                                              +-> booking-service only
 ```
 
-The flow provides validated alert ingestion, deterministic severity/category policy, fingerprint/service/environment correlation, incident lifecycle APIs, alert-event history, comments, statistics, and an audit trail. It does not execute diagnostics or recovery. See [docs/architecture.md](docs/architecture.md).
+The platform has seven Compose services:
 
 | Service | Local endpoint | Purpose |
 | --- | --- | --- |
-| booking-service | `127.0.0.1:8000` | Booking workload, health, metrics, controlled simulations |
-| incident-service | `127.0.0.1:8100` | Alert ingestion, incident lifecycle, query and audit APIs |
-| Prometheus | `127.0.0.1:9090` | Scrapes both APIs and evaluates alert rules |
+| booking-service | `127.0.0.1:8000` | Booking workload, health, metrics, controlled simulation |
+| incident-service | `127.0.0.1:8100` | Alert ingestion, incident lifecycle, diagnostics, policy and recovery APIs |
+| Prometheus | `127.0.0.1:9090` | Scrapes booking, incident, and recovery-agent metrics and evaluates rules |
 | Alertmanager | `127.0.0.1:9093` | Groups and routes firing/resolved alerts |
-| Grafana | `127.0.0.1:3000` | Provisioned booking-service dashboard |
-| PostgreSQL | internal only | Booking public schema and isolated incident schema |
+| Grafana | `127.0.0.1:3000` | Provisioned booking dashboard |
+| PostgreSQL | Internal only | Booking public schema and isolated incident schema |
+| recovery-agent | Internal only | Bounded container evidence and one booking restart action |
 
-## Setup and startup
+See [architecture](docs/architecture.md) for trust boundaries and data flow.
+
+## Setup and safe operation
 
 Requirements are Docker Engine with Compose v2 and optionally GNU Make.
 
 ```bash
 cp .env.example .env
-# Replace all development-only passwords and ALERT_WEBHOOK_TOKEN.
+# Replace development-only passwords, ALERT_WEBHOOK_TOKEN, and RECOVERY_AGENT_TOKEN.
+docker compose config --quiet
 docker compose build
 docker compose up -d
 docker compose ps
@@ -43,152 +50,162 @@ Do not commit `.env`. Normal shutdown preserves every named volume:
 docker compose down
 ```
 
-Never use `docker compose down -v` in normal operation. `make clean` is guarded and refuses to remove local volumes unless the exact explicit confirmation value is supplied after separate approval.
+Never use `docker compose down -v` in normal operation. Do not prune/remove volumes, containers, systems, or images as part of diagnostics. `make clean` remains explicitly guarded and is not called by any normal target.
 
-## Alert flow and webhook security
+## Incident and diagnostic flow
 
-Prometheus scrapes the booking and incident services every 15 seconds and sends evaluated rules to Alertmanager. Alertmanager groups by `alertname`, `service`, and `environment`, waits 10 seconds for a local group, and sends firing and resolved notifications to the internal incident webhook.
+Alertmanager sends an authenticated Bearer webhook over the internal network. The service validates and sanitizes it, classifies severity/category, deduplicates on fingerprint/service/environment within a bounded window, stores an alert event, and writes audit history.
 
-Alertmanager uses its standard HTTP Bearer authorization configuration. Compose writes `ALERT_WEBHOOK_TOKEN` to a permission-restricted ephemeral file at runtime; the token is absent from the URL, committed YAML, application logs, and stored payloads. Malformed payloads return 400, missing/invalid authentication returns 401/403, and accepted batches return 202.
+An operator then explicitly starts an `l1`, `l2`, or `combined` diagnostic run. The engine persists all check results and uses centralized rules to report a *probable cause* and confidence. It never uses AI and never claims a guaranteed root cause.
 
-Manual lifecycle APIs are deliberately unauthenticated for isolated local development. Authentication and RBAC are mandatory before production use; no fake JWT layer is claimed here. See [docs/alertmanager-integration.md](docs/alertmanager-integration.md).
+L1 covers:
 
-## Severity and category classification
+- Booking liveness, readiness, metrics, and read-only booking-list access
+- Incident database `SELECT 1` and booking database-dependency signal
+- DNS and TCP checks for booking, PostgreSQL, Prometheus, and Alertmanager
+- Recovery-agent container/resource evidence with bounded redacted logs
+- Recent incident events/transitions and safe configuration-presence booleans
+- Bounded Prometheus request, 5xx, and traffic signals
 
-Priority is a valid alert `severity` label, then centralized alert-name policy, then `INCIDENT_DEFAULT_SEVERITY`.
+L2 rules classify booking unavailable, database dependency failure, application error pattern, resource pressure/load, legitimate high load, repeated application failure, or undetermined evidence. See [diagnostics](docs/diagnostics.md).
 
-| Alert | Severity | Category |
+## Recovery-policy design
+
+The seeded catalogue maps exact probable cause/category evidence to a fixed action:
+
+| Probable cause | Action | Safety decision |
 | --- | --- | --- |
-| BookingServiceDown | critical | availability |
-| BookingServiceReadinessFailed | critical | dependency |
-| BookingServiceDatabaseErrors | high | database |
-| BookingServiceHighErrorRate | warning | errors |
-| BookingServiceHighLatency | warning | latency |
-| Unknown alert | configured default | unknown |
+| `booking_service_unavailable` | `restart_booking_service` | One low-risk local restart; explicit approval required |
+| `database_dependency_failure` | `no_action` | Escalate the dependency; never restart booking blindly |
+| `legitimate_high_load` | `collect_evidence` | Recommend capacity investigation; no restart |
+| `resource_pressure_or_load` | `collect_evidence` | Investigate latency/resources; no restart |
+| `repeated_application_failure` | `escalate` | Preserve evidence; no repeated restart |
 
-Classification is deterministic; no AI or predictive logic is used.
+Recommendation is read-only. Disabled and mismatched policies cannot execute. Non-restart actions create an auditable skipped attempt without contacting recovery-agent. See [recovery policies](docs/recovery-policies.md).
 
-## Deduplication and incident identity
+## Recovery-agent security boundary
 
-Incident numbers use `INC-YYYY-NNNNNN`. A firing alert deduplicates only when fingerprint, service, and environment all match an active incident and its last alert falls within `INCIDENT_DEDUP_WINDOW_SECONDS` (default 300). Deduplication increments occurrence count and persists a new alert event and audit record. Alert name alone never correlates incidents.
+Only the dedicated recovery-agent mounts the Docker socket. It has no published host port, is not privileged, uses `no-new-privileges` and a read-only root filesystem, and authenticates protected internal calls. It finds exactly one booking container using fixed Compose project/service labels.
 
-With `INCIDENT_AUTO_RESOLVE_ENABLED=true`, a resolved notification resolves the newest matching active incident. When false, it moves to recovered for manual resolution. Duplicate resolved notifications are idempotent no-ops.
+Its only protected operations are a fixed booking diagnostic and a fixed booking restart. There is no request target, command, executable, shell, exec, kill, delete, remove, prune, image, volume, network, or arbitrary restart API. Evidence excludes environment variables, mounts, labels, auth data, full inspect data, and unbounded logs. See [recovery-agent design](docs/recovery-agent.md).
 
-## Incident lifecycle
+## Manual recovery and idempotency
 
-```text
-open -> acknowledged -> investigating -> mitigation_in_progress -> recovered -> resolved
-open/acknowledged/investigating/mitigation_in_progress -> escalated
-open -> suppressed
-```
+The operator reviews diagnostics and a recommendation before posting a recovery attempt. Approval is mandatory for restart. Incident-service durably stores the attempt and precheck before the one agent call. A globally unique bounded idempotency key prevents a duplicate execution; the agent also has a bounded local replay cache. There is no retry loop.
 
-The API exposes explicit actions rather than arbitrary states. Invalid transitions return 409. The first acknowledgement and final resolution timestamps are retained, and every transition is audited. See [docs/incident-lifecycle.md](docs/incident-lifecycle.md).
+After one configured startup grace interval, incident-service performs one post-recovery verification pass. It requires the container running, liveness, readiness, metrics, and read-only booking access. Success marks the attempt `succeeded` and moves an eligible incident to `recovered`, never directly to `resolved`. Failure marks the attempt `failed`, keeps the incident active, and recommends escalation. Synthetic booking creation is off by default.
 
-## Database foundation
+See [manual recovery](docs/manual-recovery.md) and [verification](docs/verification.md).
 
-The incident-service uses the existing PostgreSQL instance but owns an independent `incident_management` schema and Alembic version table.
-
-- `services`: monitored service catalogue
-- `incidents`: human-readable incident and lifecycle state
-- `alert_events`: validated sanitized JSONB payload evidence
-- `audit_logs`: actor/action/state history
-- `incident_comments`: bounded operator notes
-- `recovery_attempts`: persistence foundation only; there is no execution logic
-
-See [docs/database-schema.md](docs/database-schema.md).
-
-## Incident API catalogue
+## API catalogue
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | POST | `/api/v1/alerts/alertmanager` | Authenticated Alertmanager batch ingestion |
-| GET | `/api/v1/incidents` | Filtered, newest-first paginated incidents |
-| GET | `/api/v1/incidents/{id}` | Incident, service, events, audit, comments, recovery foundation |
-| GET | `/api/v1/incidents/by-number/{number}` | Human-readable lookup |
+| GET | `/api/v1/incidents` | Filtered, newest-first incidents |
+| GET | `/api/v1/incidents/{id}` | Incident plus evidence, audit, diagnostics, and attempts |
+| GET | `/api/v1/incidents/{id}/timeline` | Chronological alert/audit/comment/diagnostic/recovery timeline |
 | POST | `/api/v1/incidents/{id}/acknowledge` | Open to acknowledged |
 | POST | `/api/v1/incidents/{id}/investigate` | Acknowledged to investigating |
 | POST | `/api/v1/incidents/{id}/start-mitigation` | Investigating to mitigation |
-| POST | `/api/v1/incidents/{id}/mark-recovered` | Mitigation to recovered |
+| POST | `/api/v1/incidents/{id}/mark-recovered` | Manual lifecycle transition |
 | POST | `/api/v1/incidents/{id}/resolve` | Recovered to resolved with summary |
-| POST | `/api/v1/incidents/{id}/escalate` | Escalate an eligible active incident |
-| POST | `/api/v1/incidents/{id}/comments` | Add bounded plain-text operator comment |
-| GET | `/api/v1/incidents/{id}/timeline` | Chronological alert/audit/comment timeline |
-| GET | `/api/v1/incidents/statistics/summary` | Counts and mean acknowledgement/resolution durations |
+| POST | `/api/v1/incidents/{id}/escalate` | Escalate an eligible incident |
+| POST | `/api/v1/incidents/{id}/comments` | Add a bounded operator comment |
+| POST | `/api/v1/incidents/{id}/diagnostics` | Run and persist explicit diagnostics |
+| GET | `/api/v1/incidents/{id}/diagnostics` | List newest diagnostic runs |
+| GET | `/api/v1/incidents/{id}/diagnostics/{run_id}` | Full diagnostic report and checks |
+| GET | `/api/v1/diagnostic-checks/{check_id}` | One persisted check |
+| GET | `/api/v1/recovery-policies` | List fixed policies |
+| GET | `/api/v1/recovery-policies/recommend` | Read-only deterministic recommendation |
+| POST | `/api/v1/incidents/{id}/recovery-attempts` | Create one controlled manual attempt |
 | GET | `/api/v1/services[/{id}]` | Service catalogue |
 | GET | `/api/v1/audit-logs` | Filtered audit pagination |
 
-List filters include status, severity, service, category, environment, and ISO-8601 creation bounds. Page size defaults to 20 and is capped at 100. Interactive docs are at `http://localhost:8100/docs`.
+Interactive incident-service documentation is at `http://localhost:8100/docs`. Manual host-facing APIs are deliberately unauthenticated for this isolated local environment; production requires authentication/RBAC/TLS.
 
-## Incident metrics
+## Data model
 
-The incident-service exposes `/metrics` using a private registry:
+The incident-service owns PostgreSQL schema `incident_management` and a separate Alembic version table. Sprint 4 adds `diagnostic_runs`, `diagnostic_checks`, and `recovery_policies`, and enriches `recovery_attempts` with policy/diagnostic references, request identity, idempotency, bounded execution evidence, and failure detail. Existing Sprint 1–3 migrations and booking schema remain unchanged. See [database schema](docs/database-schema.md).
 
-| Metric | Purpose |
+## Metrics catalogue
+
+Incident-service keeps its existing alert, lifecycle, database, readiness, duration, and application-info metrics and adds:
+
+| Metric | Controlled labels |
 | --- | --- |
-| `cloudops_incident_alerts_received_total` | Validated alerts by bounded name/status/severity |
-| `cloudops_incident_incidents_created_total` | Created incidents by severity/category |
-| `cloudops_incident_incidents_deduplicated_total` | Correlated repeat alerts |
-| `cloudops_incident_incident_state_transitions_total` | Controlled state changes |
-| `cloudops_incident_webhook_errors_total` | Bounded authentication/validation/processing failures |
-| `cloudops_incident_database_errors_total` | Bounded operation/error classification |
-| `cloudops_incident_processing_duration_seconds` | Processing latency histogram |
-| `cloudops_incident_readiness_status` | Latest database readiness result |
-| `cloudops_incident_application_info` | Service/version/environment identity |
+| `cloudops_incident_diagnostic_runs_total` | level, status |
+| `cloudops_incident_diagnostic_checks_total` | category, status |
+| `cloudops_incident_probable_causes_total` | probable_cause, confidence |
+| `cloudops_incident_recovery_policy_recommendations_total` | action_type, risk_level |
+| `cloudops_incident_recovery_attempts_total` | action_type, status |
+| `cloudops_incident_recovery_duration_seconds` | action_type |
+| `cloudops_incident_verification_checks_total` | check_name, status |
 
-Incident IDs, fingerprints, raw payloads, exception messages, tokens, and database URLs are not metric labels.
+Recovery-agent provides:
 
-## Tests and verification
+| Metric | Controlled labels |
+| --- | --- |
+| `cloudops_recovery_agent_actions_total` | action, result |
+| `cloudops_recovery_agent_action_duration_seconds` | action |
+| `cloudops_recovery_agent_application_info` | service, version, environment |
+
+Incident IDs, fingerprints, raw exceptions, tokens, URLs, and user input are not labels.
+
+## Tests and validation
 
 ```bash
 make test
 make incident-test
+make diagnostics-test
+make recovery-agent-test
 make prometheus-check
 make alertmanager-check
 make verify
+make smoke-test
 ```
 
-Equivalent test commands:
+Equivalent service tests:
 
 ```bash
 docker compose run --rm --no-deps booking-service python -m pytest
 docker compose run --rm --no-deps incident-service python -m pytest
+docker compose run --rm --no-deps recovery-agent python -m pytest
 ```
 
-Useful live checks:
+Safe live inspection:
 
 ```bash
 docker compose ps
-curl -i http://localhost:8000/health/ready
-curl -i http://localhost:8100/health/ready
-curl -i http://localhost:8100/metrics
-curl -i http://localhost:9090/-/healthy
-curl -i http://localhost:9093/-/healthy
-curl -i http://localhost:3000/api/health
+curl --fail http://localhost:8000/health/ready
+curl --fail http://localhost:8100/health/ready
+docker compose exec -T recovery-agent python -c "import urllib.request; urllib.request.urlopen('http://localhost:8200/health/ready', timeout=3)"
+curl --fail http://localhost:9090/-/healthy
+curl --fail http://localhost:9093/-/healthy
+curl --fail http://localhost:3000/api/health
 docker compose logs --tail 100 incident-service
-docker compose logs --tail 100 alertmanager
+docker compose logs --tail 100 recovery-agent
 ```
 
-Operational references:
+## Runbooks
 
-- [Incident management](docs/incident-management.md)
-- [Incident lifecycle](docs/incident-lifecycle.md)
-- [Alertmanager integration](docs/alertmanager-integration.md)
-- [Database schema](docs/database-schema.md)
-- [Incident-service-down runbook](docs/runbooks/incident-service-down.md)
+- [Booking container unavailable](docs/runbooks/booking-container-unavailable.md)
+- [Database dependency failure](docs/runbooks/database-dependency-failure.md)
+- [High CPU/load](docs/runbooks/high-cpu-load.md)
+- [Repeated application failure](docs/runbooks/repeated-application-failure.md)
+- [Recovery-agent down](docs/runbooks/recovery-agent-down.md)
+- Existing alert and incident runbooks remain applicable.
 
-## Current limitations
+## Honest limitations and Sprint 5
 
-- No automatic L1/L2 diagnostics
-- No remediation or recovery execution
-- No retry, cooldown, or recovery circuit breaker
-- No external notifications
-- No authentication/RBAC for manual incident APIs
-- Local shared webhook token rather than managed production secrets/TLS
-- Database row locking is local PostgreSQL coordination; no cross-system distributed lock
-- No host/container exporters or new incident Grafana dashboard
-- No cloud deployment, Kubernetes, Terraform, or Ansible
-- No Loki or distributed tracing
+- No alert-triggered or background automatic remediation
+- No retries, cooldown, circuit breaker, distributed lock, or maintenance mode
+- No notifications or automatic escalation workflow
+- No production authentication/RBAC/TLS for host-facing manual APIs
+- Local shared secrets rather than a managed secret store
+- Docker socket access is isolated to recovery-agent but remains a powerful single-host trust boundary
+- In-memory agent replay cache; durable idempotency is enforced by incident-service/PostgreSQL
+- Local single-host Compose design; no cloud, Kubernetes, Terraform, or Ansible deployment
+- No AI/ML diagnosis, arbitrary command execution, shell access, Loki, or distributed tracing
 
-## Sprint 4 roadmap
-
-Sprint 4 may add controlled L1/L2 diagnostics and policy evaluation. It must preserve this audit boundary and must not infer permission to execute recovery. Recovery verification, notifications, MTTR workflows, and guarded action controls remain later work.
+Sprint 5 may add explicitly designed recovery safety controls, persistent coordination, retries/cooldowns/circuit breaking, notifications, escalation, and MTTR reporting. None is pre-implemented in Sprint 4.

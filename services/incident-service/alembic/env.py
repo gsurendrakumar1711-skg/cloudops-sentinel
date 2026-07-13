@@ -8,9 +8,12 @@ from app.db.base import Base, INCIDENT_SCHEMA
 from app.models import (  # noqa: F401
     AlertEvent,
     AuditLog,
+    DiagnosticCheck,
+    DiagnosticRun,
     Incident,
     IncidentComment,
     RecoveryAttempt,
+    RecoveryPolicy,
     ServiceRecord,
 )
 
@@ -22,6 +25,17 @@ config.set_main_option("sqlalchemy.url", get_settings().incident_database_url)
 target_metadata = Base.metadata
 
 
+def include_name(
+    name: str | None, type_: str, parent_names: dict[str, str | None]
+) -> bool:
+    """Keep autogenerate checks inside the incident-service-owned schema."""
+    if type_ == "schema":
+        return name == INCIDENT_SCHEMA
+    if type_ == "table":
+        return parent_names.get("schema_name") == INCIDENT_SCHEMA
+    return True
+
+
 def run_migrations_offline() -> None:
     context.configure(
         url=config.get_main_option("sqlalchemy.url"),
@@ -31,6 +45,7 @@ def run_migrations_offline() -> None:
         include_schemas=True,
         version_table_schema=INCIDENT_SCHEMA,
         compare_type=True,
+        include_name=include_name,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -52,6 +67,7 @@ def run_migrations_online() -> None:
             include_schemas=True,
             version_table_schema=INCIDENT_SCHEMA,
             compare_type=True,
+            include_name=include_name,
         )
         with context.begin_transaction():
             context.run_migrations()

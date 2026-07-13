@@ -1,31 +1,34 @@
 # CloudOps Sentinel architecture
 
-Sprint 3 connects application monitoring to a durable, auditable incident lifecycle while deliberately excluding diagnostics and recovery execution.
+Sprint 4 connects durable incidents to deterministic diagnostics, probable-cause classification, recovery-policy selection, and one manually approved local recovery action.
 
 ```text
-Client ---> booking-service ----------------------> PostgreSQL
-                |                                      ^
-                | /metrics                             |
-                v                                      |
-             Prometheus ---> Alertmanager              |
-                |               |                      |
-                |               | authenticated webhook|
-                |               v                      |
-                +--------> incident-service -----------+
+Client ---> booking-service ----------------------------> PostgreSQL
+                |                                             ^
+                | /metrics                                    |
+                v                                             |
+             Prometheus ---> Alertmanager                     |
+                |               | authenticated webhook       |
+                |               v                             |
+                +--------> incident-service ------------------+
+                              |       |
+                              |       +--> diagnostics and policy engine
+                              |                  |
+                              | internal token   | fixed diagnostic/restart APIs
+                              v                  v
+                         recovery-agent ---> Docker Engine
                               |
-                              +--> incident lifecycle
-                              +--> alert events
-                              +--> audit trail
-                              +--> comments
-                              +--> recovery-attempt table foundation only
+                              +--> booking-service only
 
 Prometheus ---> Grafana
 ```
 
-The booking and incident services share one PostgreSQL instance. Booking data remains in the existing public schema; incident objects are isolated in the `incident_management` schema with an independent Alembic version table.
+The booking and incident services share one PostgreSQL instance. Booking data remains in the public schema; incident objects, diagnostic evidence, policies, recovery attempts, and audit records are isolated in `incident_management` with an independent Alembic version table.
 
-Prometheus scrapes both services every 15 seconds and sends rule state to Alertmanager. Alertmanager groups by `alertname`, `service`, and `environment`, then sends firing and resolved batches to the incident-service over the internal named network. A runtime-only credentials file supplies the Bearer token; the token is not present in the webhook URL or committed Alertmanager YAML.
+The incident-service performs bounded HTTP, DNS, TCP, database, business, configuration, Prometheus, and incident-context checks without host access. It converts that evidence into a *probable* cause using centralized deterministic rules. A recommendation only selects policy; it never executes an action.
 
-Only booking-service (8000), incident-service (8100), Prometheus (9090), Alertmanager (9093), and Grafana (3000) bind to `127.0.0.1`. PostgreSQL remains internal. Named PostgreSQL, Prometheus, Alertmanager, and Grafana volumes survive normal `docker compose down`.
+The recovery-agent is a separate security boundary. It alone mounts `/var/run/docker.sock`, is not privileged, has no host port, authenticates protected requests with a local shared token, and locates exactly one booking-service container by Compose project and service labels. Its API has fixed booking-service endpoints and provides no target, command, exec, kill, delete, image, network, or volume parameter.
 
-Manual incident APIs are intentionally unauthenticated for isolated local development. Authentication and RBAC are required before production use. Sprint 4 may add diagnostic policy; this sprint cannot execute commands, access the Docker socket, or perform recovery.
+Only booking-service (8000), incident-service (8100), Prometheus (9090), Alertmanager (9093), and Grafana (3000) bind to `127.0.0.1`. PostgreSQL and recovery-agent remain internal. Named PostgreSQL, Prometheus, Alertmanager, and Grafana volumes survive normal `docker compose down`.
+
+Manual incident and recovery APIs are intentionally unauthenticated at the host boundary for isolated local development; recovery-agent calls still require its internal token. Production use requires external authentication, authorization, TLS, and a narrower container-control mechanism than a Docker socket.

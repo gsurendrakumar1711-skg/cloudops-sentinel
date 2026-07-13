@@ -9,8 +9,10 @@ from app.api.serializers import (
     alert_event_dict,
     audit_log_dict,
     comment_dict,
+    diagnostic_run_dict,
     incident_detail_dict,
     incident_dict,
+    recovery_attempt_dict,
 )
 from app.db.session import get_db
 from app.models.entities import Incident, IncidentComment, ServiceRecord
@@ -275,6 +277,22 @@ def timeline(incident_id: int, db: DatabaseSession) -> dict[str, Any]:
     entries.extend(
         {"type": "comment", "timestamp": comment.created_at, "data": comment_dict(comment)}
         for comment in incident.comments
+    )
+    entries.extend(
+        {
+            "type": "diagnostic_run",
+            "timestamp": run.created_at,
+            "data": diagnostic_run_dict(run),
+        }
+        for run in incident.diagnostic_runs
+    )
+    entries.extend(
+        {
+            "type": "recovery_attempt",
+            "timestamp": attempt.created_at,
+            "data": recovery_attempt_dict(attempt),
+        }
+        for attempt in incident.recovery_attempts
     )
     entries.sort(key=lambda entry: entry["timestamp"])
     return {"incident_id": incident.id, "items": entries}

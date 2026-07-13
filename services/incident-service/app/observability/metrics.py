@@ -59,6 +59,49 @@ APPLICATION_INFO = Gauge(
     ("service", "version", "environment"),
     registry=REGISTRY,
 )
+DIAGNOSTIC_RUNS = Counter(
+    "cloudops_incident_diagnostic_runs_total",
+    "Diagnostic runs by controlled level and final status.",
+    ("level", "status"),
+    registry=REGISTRY,
+)
+DIAGNOSTIC_CHECKS = Counter(
+    "cloudops_incident_diagnostic_checks_total",
+    "Diagnostic checks by controlled category and result.",
+    ("category", "status"),
+    registry=REGISTRY,
+)
+PROBABLE_CAUSES = Counter(
+    "cloudops_incident_probable_causes_total",
+    "Deterministic probable-cause classifications by bounded cause and confidence.",
+    ("probable_cause", "confidence"),
+    registry=REGISTRY,
+)
+RECOVERY_POLICY_RECOMMENDATIONS = Counter(
+    "cloudops_incident_recovery_policy_recommendations_total",
+    "Recovery policy recommendations by controlled action and risk.",
+    ("action_type", "risk_level"),
+    registry=REGISTRY,
+)
+RECOVERY_ATTEMPTS = Counter(
+    "cloudops_incident_recovery_attempts_total",
+    "Manual recovery attempts by controlled action and final status.",
+    ("action_type", "status"),
+    registry=REGISTRY,
+)
+RECOVERY_DURATION = Histogram(
+    "cloudops_incident_recovery_duration_seconds",
+    "Manual recovery action duration by controlled action type.",
+    ("action_type",),
+    buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30),
+    registry=REGISTRY,
+)
+VERIFICATION_CHECKS = Counter(
+    "cloudops_incident_verification_checks_total",
+    "Post-recovery verification checks by bounded check name and result.",
+    ("check_name", "status"),
+    registry=REGISTRY,
+)
 
 KNOWN_ALERT_NAMES: Final = frozenset(
     {

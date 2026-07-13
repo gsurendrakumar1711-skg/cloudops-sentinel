@@ -44,3 +44,62 @@ class RecoveryStatus(StrEnum):
     succeeded = "succeeded"
     failed = "failed"
     skipped = "skipped"
+
+
+class DiagnosticLevel(StrEnum):
+    l1 = "l1"
+    l2 = "l2"
+    combined = "combined"
+
+
+class DiagnosticTriggerType(StrEnum):
+    manual = "manual"
+    api = "api"
+    system = "system"
+
+
+class DiagnosticRunStatus(StrEnum):
+    pending = "pending"
+    running = "running"
+    completed = "completed"
+    failed = "failed"
+    partial = "partial"
+
+
+class DiagnosticConfidence(StrEnum):
+    low = "low"
+    medium = "medium"
+    high = "high"
+
+
+class DiagnosticCheckCategory(StrEnum):
+    application = "application"
+    container = "container"
+    network = "network"
+    database = "database"
+    resource = "resource"
+    dependency = "dependency"
+    configuration = "configuration"
+    business = "business"
+
+
+class DiagnosticCheckStatus(StrEnum):
+    passed = "passed"
+    failed = "failed"
+    warning = "warning"
+    skipped = "skipped"
+    error = "error"
+
+
+class RecoveryActionType(StrEnum):
+    restart_booking_service = "restart_booking_service"
+    verify_only = "verify_only"
+    no_action = "no_action"
+    escalate = "escalate"
+    collect_evidence = "collect_evidence"
+
+
+class RiskLevel(StrEnum):
+    low = "low"
+    medium = "medium"
+    high = "high"
