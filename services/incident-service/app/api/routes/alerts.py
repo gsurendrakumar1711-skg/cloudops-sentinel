@@ -2,7 +2,7 @@ import logging
 import secrets
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, status
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.db.session import get_db
 from app.observability.metrics import WEBHOOK_ERRORS, observe_database_error
+from app.orchestration.engine import process_automatic_incident
 from app.schemas.alertmanager import AlertmanagerWebhook
 from app.services.alert_processor import process_webhook
 
@@ -45,7 +46,7 @@ def authenticate_webhook(
     dependencies=[Depends(authenticate_webhook)],
 )
 async def receive_alertmanager_webhook(
-    request: Request, db: DatabaseSession
+    request: Request, background_tasks: BackgroundTasks, db: DatabaseSession
 ) -> dict[str, Any]:
     settings: Settings = request.app.state.settings
     try:
@@ -93,4 +94,13 @@ async def receive_alertmanager_webhook(
             "batch_status": batch.status,
         },
     )
+    for result in results:
+        if (
+            (settings.notifications_enabled or settings.auto_recovery_enabled)
+            and result.get("action") == "created"
+            and isinstance(result.get("incident_id"), int)
+        ):
+            background_tasks.add_task(
+                process_automatic_incident, int(result["incident_id"]), settings
+            )
     return {"accepted": len(results), "results": results}

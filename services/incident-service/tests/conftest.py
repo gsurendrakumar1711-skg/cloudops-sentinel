@@ -8,6 +8,9 @@ os.environ["RECOVERY_AGENT_TOKEN"] = "test-recovery-token"
 os.environ["RECOVERY_VERIFICATION_DELAY_SECONDS"] = "0"
 os.environ["INCIDENT_ENVIRONMENT"] = "development"
 os.environ["INCIDENT_AUTO_RESOLVE_ENABLED"] = "true"
+os.environ["AUTO_RECOVERY_ENABLED"] = "false"
+os.environ["BOOKING_SERVICE_AUTO_RECOVERY_ENABLED"] = "false"
+os.environ["NOTIFICATIONS_ENABLED"] = "false"
 os.environ["LOG_LEVEL"] = "WARNING"
 
 import pytest

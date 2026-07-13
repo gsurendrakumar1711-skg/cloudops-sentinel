@@ -118,6 +118,51 @@ def apply_verified_recovery(db: Session, incident: Incident, *, actor: str) -> I
     return incident
 
 
+def apply_recovery_mitigation(
+    db: Session,
+    incident: Incident,
+    *,
+    actor: str,
+    actor_type: ActorType,
+) -> Incident:
+    allowed = {
+        IncidentStatus.open,
+        IncidentStatus.acknowledged,
+        IncidentStatus.investigating,
+        IncidentStatus.mitigation_in_progress,
+    }
+    previous = incident.status
+    if previous not in allowed:
+        raise InvalidTransitionError(
+            f"Recovery mitigation from {previous.value} is not allowed"
+        )
+    if previous == IncidentStatus.mitigation_in_progress:
+        return incident
+    now = datetime.now(UTC)
+    incident.status = IncidentStatus.mitigation_in_progress
+    incident.updated_at = now
+    if incident.acknowledged_at is None:
+        incident.acknowledged_at = now
+    record_audit(
+        db,
+        incident=incident,
+        actor_type=actor_type,
+        actor=actor,
+        action="recovery_mitigation_started",
+        resource_type="incident",
+        resource_id=str(incident.id),
+        previous_state=previous.value,
+        new_state=IncidentStatus.mitigation_in_progress.value,
+        details={"orchestrated": True},
+    )
+    STATE_TRANSITIONS.labels(
+        from_state=previous.value,
+        to_state=IncidentStatus.mitigation_in_progress.value,
+    ).inc()
+    db.flush()
+    return incident
+
+
 def _apply_transition(
     incident: Incident, target: IncidentStatus, *, resolution_summary: str | None = None
 ) -> None:

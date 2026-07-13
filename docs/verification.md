@@ -1,6 +1,6 @@
 # Recovery verification
 
-Verification belongs to incident-service, not recovery-agent, so the component that owns incident state decides whether evidence is sufficient. It is a single bounded pass with no retry loop.
+Verification belongs to incident-service, not recovery-agent, so the component that owns incident state decides whether evidence is sufficient. Each attempt has one bounded pass after `RECOVERY_VERIFICATION_DELAY_SECONDS` (10 seconds in the local Compose demo); a failed pass may schedule a persisted retry, but there is no in-process polling loop.
 
 ## `booking_service_standard`
 
@@ -20,7 +20,7 @@ This no-restart profile checks booking liveness, booking readiness, and incident
 
 Each result stores check name, status, bounded detail, and duration in the recovery attempt postcheck JSON. Metrics use controlled check-name and status labels only.
 
-All mandatory checks passing marks the attempt `succeeded` and moves an eligible incident to `recovered`. The incident is not resolved automatically. Any failure marks the attempt `failed`, retains the active incident state, records an escalation recommendation, and stops—there is no retry, polling loop, cooldown, or fallback restart.
+All mandatory checks passing marks the attempt and orchestration `succeeded` and moves an eligible incident to `recovered`. The incident is not resolved automatically. Failure starts cooldown, updates the circuit, and either persists `next_retry_at` or escalates. There is no fallback action.
 
 Live verification after startup:
 

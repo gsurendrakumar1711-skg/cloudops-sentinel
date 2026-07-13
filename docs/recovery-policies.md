@@ -18,4 +18,4 @@ Only enabled policies whose probable cause matches and whose category is either 
 
 `no_action`, `collect_evidence`, `verify_only`, and `escalate` are recorded as skipped manual attempts and never call the recovery-agent. Only `restart_booking_service` has an executable handler, and that handler has no target parameter.
 
-Policies are seeded idempotently by the migration and checked at service startup. Disabling a policy immediately prevents recommendation and execution. Sprint 4 has no alert-triggered execution, retry, cooldown, circuit breaker, background worker, or distributed lock.
+Policies are seeded idempotently and checked at startup. Disabling one prevents recommendation and execution. Sprint 5 permits only the low-risk booking restart policy to enter orchestration after deterministic safety checks. Retry, cooldown, lock, circuit, and maintenance state cannot turn any non-restart policy into a restart.

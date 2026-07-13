@@ -23,6 +23,15 @@ from app.models.enums import (
     RecoveryStatus,
 )
 from app.observability.metrics import RECOVERY_ATTEMPTS, RECOVERY_DURATION
+from app.orchestration.circuit_breaker import (
+    record_recovery_failure,
+    record_recovery_success,
+    refresh_circuit,
+)
+from app.orchestration.cooldown import cooldown_active, start_cooldown
+from app.orchestration.locks import acquire_recovery_lock, release_recovery_lock
+from app.orchestration.maintenance import refresh_maintenance
+from app.orchestration.state import get_service_state
 from app.recovery.agent_client import (
     RecoveryAgentUnavailable,
     get_booking_container_evidence,
@@ -189,7 +198,30 @@ def execute_manual_recovery(
         db.commit()
         return attempt
 
+    service_state = get_service_state(
+        db, incident.service.name, incident.environment, for_update=True
+    )
+    refresh_maintenance(service_state)
+    refresh_circuit(service_state)
+    if service_state.maintenance_mode:
+        raise RecoveryConflict("Recovery is blocked by maintenance mode")
+    if service_state.circuit_state.value == "open":
+        raise RecoveryConflict("Recovery is blocked because the circuit is open")
+    if cooldown_active(service_state):
+        raise RecoveryConflict("Recovery is blocked by the active cooldown")
+    legacy_lock_owner = f"manual-attempt-{attempt.id}"
+    lock_result = acquire_recovery_lock(
+        db,
+        service_name=incident.service.name,
+        environment=incident.environment,
+        owner=legacy_lock_owner,
+        ttl_seconds=settings.recovery_lock_ttl_seconds,
+    )
+    if not lock_result.acquired:
+        raise RecoveryConflict("Recovery is blocked by the active service lock")
+
     started = perf_counter()
+    restart_invoked = False
     attempt.status = RecoveryStatus.running
     attempt.started_at = datetime.now(UTC)
     db.commit()
@@ -198,6 +230,7 @@ def execute_manual_recovery(
             "diagnostic_run_id": diagnostic_run.id,
             "container": get_booking_container_evidence(settings, request_id),
         }
+        restart_invoked = True
         attempt.execution_result = restart_booking_service(
             settings, request_id, idempotency_key
         )
@@ -216,12 +249,20 @@ def execute_manual_recovery(
             except InvalidTransitionError as exc:
                 raise RecoveryConflict(str(exc)) from exc
             audit_action = "recovery_attempt_succeeded"
+            start_cooldown(service_state, settings.recovery_cooldown_seconds)
+            record_recovery_success(service_state)
         else:
             attempt.status = RecoveryStatus.failed
             attempt.failure_reason = "Post-recovery verification failed."
             attempt.output_summary = "Restart completed but verification failed; escalation recommended."
             attempt.verification_result = "One or more mandatory verification checks failed."
             audit_action = "recovery_attempt_failed"
+            start_cooldown(service_state, settings.recovery_cooldown_seconds)
+            record_recovery_failure(
+                service_state,
+                threshold=settings.recovery_circuit_failure_threshold,
+                reset_seconds=settings.recovery_circuit_reset_seconds,
+            )
         _audit_attempt(
             db,
             attempt,
@@ -270,9 +311,33 @@ def execute_manual_recovery(
                 action_type=policy.action_type.value,
                 status=RecoveryStatus.failed.value,
             ).inc()
+            if restart_invoked:
+                service_state = get_service_state(
+                    db, incident.service.name, incident.environment, for_update=True
+                )
+                start_cooldown(service_state, settings.recovery_cooldown_seconds)
+                record_recovery_failure(
+                    service_state,
+                    threshold=settings.recovery_circuit_failure_threshold,
+                    reset_seconds=settings.recovery_circuit_reset_seconds,
+                )
             db.commit()
         raise
     finally:
+        try:
+            release_recovery_lock(
+                db,
+                service_name=incident.service.name,
+                environment=incident.environment,
+                owner=legacy_lock_owner,
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception(
+                "Failed to release legacy manual recovery lock",
+                extra={"incident_id": incident.id, "recovery_attempt_id": attempt.id},
+            )
         RECOVERY_DURATION.labels(action_type=policy.action_type.value).observe(
             perf_counter() - started
         )

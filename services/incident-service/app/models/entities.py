@@ -8,6 +8,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     Enum,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -24,6 +25,7 @@ from app.models.enums import (
     ActorType,
     AlertStatus,
     BusinessCriticality,
+    CircuitState,
     DiagnosticCheckCategory,
     DiagnosticCheckStatus,
     DiagnosticConfidence,
@@ -32,6 +34,10 @@ from app.models.enums import (
     DiagnosticTriggerType,
     IncidentSeverity,
     IncidentStatus,
+    NotificationChannel,
+    NotificationDeliveryStatus,
+    OrchestrationState,
+    OrchestrationTriggerType,
     RecoveryActionType,
     RecoveryStatus,
     RiskLevel,
@@ -141,6 +147,15 @@ class Incident(Base):
     recovery_attempts: Mapped[list["RecoveryAttempt"]] = relationship(
         back_populates="incident", order_by="RecoveryAttempt.created_at"
     )
+    recovery_orchestrations: Mapped[list["RecoveryOrchestration"]] = relationship(
+        back_populates="incident", order_by="RecoveryOrchestration.created_at"
+    )
+    notifications: Mapped[list["Notification"]] = relationship(
+        back_populates="incident", order_by="Notification.created_at"
+    )
+    reliability_measurement: Mapped["ReliabilityMeasurement | None"] = relationship(
+        back_populates="incident", uselist=False
+    )
     diagnostic_runs: Mapped[list["DiagnosticRun"]] = relationship(
         back_populates="incident", order_by="DiagnosticRun.created_at"
     )
@@ -220,6 +235,7 @@ class RecoveryAttempt(Base):
         Index("ix_recovery_attempts_incident_id", "incident_id"),
         Index("ix_recovery_attempts_policy_id", "policy_id"),
         Index("ix_recovery_attempts_diagnostic_run_id", "diagnostic_run_id"),
+        Index("ix_recovery_attempts_orchestration_id", "orchestration_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -232,6 +248,9 @@ class RecoveryAttempt(Base):
     )
     diagnostic_run_id: Mapped[int | None] = mapped_column(
         ForeignKey(f"{INCIDENT_SCHEMA}.diagnostic_runs.id", ondelete="RESTRICT"),
+    )
+    orchestration_id: Mapped[int | None] = mapped_column(
+        ForeignKey(f"{INCIDENT_SCHEMA}.recovery_orchestrations.id", ondelete="RESTRICT")
     )
     action: Mapped[str] = mapped_column(String(100), nullable=False)
     action_type: Mapped[RecoveryActionType | None] = mapped_column(
@@ -266,6 +285,9 @@ class RecoveryAttempt(Base):
     incident: Mapped[Incident] = relationship(back_populates="recovery_attempts")
     policy: Mapped["RecoveryPolicy | None"] = relationship(back_populates="recovery_attempts")
     diagnostic_run: Mapped["DiagnosticRun | None"] = relationship(
+        back_populates="recovery_attempts"
+    )
+    orchestration: Mapped["RecoveryOrchestration | None"] = relationship(
         back_populates="recovery_attempts"
     )
 
@@ -314,6 +336,9 @@ class DiagnosticRun(Base):
         back_populates="diagnostic_run", order_by="DiagnosticCheck.id"
     )
     recovery_attempts: Mapped[list[RecoveryAttempt]] = relationship(
+        back_populates="diagnostic_run"
+    )
+    recovery_orchestrations: Mapped[list["RecoveryOrchestration"]] = relationship(
         back_populates="diagnostic_run"
     )
 
@@ -385,6 +410,182 @@ class RecoveryPolicy(Base):
     )
 
     recovery_attempts: Mapped[list[RecoveryAttempt]] = relationship(back_populates="policy")
+    recovery_orchestrations: Mapped[list["RecoveryOrchestration"]] = relationship(
+        back_populates="policy"
+    )
+
+
+class RecoveryOrchestration(Base):
+    __tablename__ = "recovery_orchestrations"
+    __table_args__ = (
+        CheckConstraint("retry_count >= 0", name="ck_orchestration_retry_count"),
+        CheckConstraint("max_retries >= 0 AND max_retries <= 10", name="ck_orchestration_max_retries"),
+        Index("ix_recovery_orchestrations_incident", "incident_id", "created_at"),
+        Index("ix_recovery_orchestrations_retry", "current_state", "next_retry_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    incident_id: Mapped[int] = mapped_column(
+        ForeignKey(f"{INCIDENT_SCHEMA}.incidents.id", ondelete="RESTRICT"), nullable=False
+    )
+    diagnostic_run_id: Mapped[int | None] = mapped_column(
+        ForeignKey(f"{INCIDENT_SCHEMA}.diagnostic_runs.id", ondelete="RESTRICT")
+    )
+    policy_id: Mapped[int | None] = mapped_column(
+        ForeignKey(f"{INCIDENT_SCHEMA}.recovery_policies.id", ondelete="RESTRICT")
+    )
+    current_state: Mapped[OrchestrationState] = mapped_column(
+        Enum(OrchestrationState, native_enum=False, create_constraint=True), nullable=False
+    )
+    trigger_type: Mapped[OrchestrationTriggerType] = mapped_column(
+        Enum(OrchestrationTriggerType, native_enum=False, create_constraint=True), nullable=False
+    )
+    eligibility_result: Mapped[bool | None] = mapped_column(Boolean)
+    eligibility_reason: Mapped[str | None] = mapped_column(String(100))
+    retry_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    max_retries: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cooldown_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lock_key: Mapped[str | None] = mapped_column(String(200))
+    circuit_state: Mapped[CircuitState] = mapped_column(
+        Enum(CircuitState, native_enum=False, create_constraint=True),
+        default=CircuitState.closed,
+        nullable=False,
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    escalation_required: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    escalation_reason: Mapped[str | None] = mapped_column(String(1000))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=func.now(), onupdate=utc_now, nullable=False
+    )
+
+    incident: Mapped[Incident] = relationship(back_populates="recovery_orchestrations")
+    diagnostic_run: Mapped[DiagnosticRun | None] = relationship(
+        back_populates="recovery_orchestrations"
+    )
+    policy: Mapped[RecoveryPolicy | None] = relationship(
+        back_populates="recovery_orchestrations"
+    )
+    recovery_attempts: Mapped[list[RecoveryAttempt]] = relationship(
+        back_populates="orchestration", order_by="RecoveryAttempt.created_at"
+    )
+    notifications: Mapped[list["Notification"]] = relationship(
+        back_populates="recovery_orchestration", order_by="Notification.created_at"
+    )
+
+
+class ServiceRecoveryState(Base):
+    __tablename__ = "service_recovery_state"
+    __table_args__ = (
+        UniqueConstraint("service_name", "environment", name="uq_service_recovery_state"),
+        CheckConstraint("consecutive_failures >= 0", name="ck_service_consecutive_failures"),
+        CheckConstraint("successful_recoveries >= 0", name="ck_service_successful_recoveries"),
+        CheckConstraint("failed_recoveries >= 0", name="ck_service_failed_recoveries"),
+        Index("ix_service_recovery_state_service", "service_name", "environment", unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    service_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    environment: Mapped[str] = mapped_column(String(50), nullable=False)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    successful_recoveries: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    failed_recoveries: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    circuit_state: Mapped[CircuitState] = mapped_column(
+        Enum(CircuitState, native_enum=False, create_constraint=True),
+        default=CircuitState.closed,
+        nullable=False,
+    )
+    circuit_opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    circuit_reset_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cooldown_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    maintenance_mode: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    maintenance_reason: Mapped[str | None] = mapped_column(String(1000))
+    maintenance_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    maintenance_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lock_owner: Mapped[str | None] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=func.now(), onupdate=utc_now, nullable=False
+    )
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+    __table_args__ = (
+        CheckConstraint("attempts >= 0 AND attempts <= 10", name="ck_notification_attempts"),
+        Index("ix_notifications_incident", "incident_id", "created_at"),
+        Index("ix_notifications_filters", "channel", "event_type", "delivery_status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    incident_id: Mapped[int] = mapped_column(
+        ForeignKey(f"{INCIDENT_SCHEMA}.incidents.id", ondelete="RESTRICT"), nullable=False
+    )
+    recovery_orchestration_id: Mapped[int | None] = mapped_column(
+        ForeignKey(f"{INCIDENT_SCHEMA}.recovery_orchestrations.id", ondelete="RESTRICT")
+    )
+    channel: Mapped[NotificationChannel] = mapped_column(
+        Enum(NotificationChannel, native_enum=False, create_constraint=True), nullable=False
+    )
+    event_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    recipient: Mapped[str] = mapped_column(String(250), nullable=False)
+    subject: Mapped[str] = mapped_column(String(250), nullable=False)
+    message: Mapped[str] = mapped_column(String(2000), nullable=False)
+    delivery_status: Mapped[NotificationDeliveryStatus] = mapped_column(
+        Enum(NotificationDeliveryStatus, native_enum=False, create_constraint=True), nullable=False
+    )
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    failure_reason: Mapped[str | None] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=func.now(), nullable=False
+    )
+
+    incident: Mapped[Incident] = relationship(back_populates="notifications")
+    recovery_orchestration: Mapped[RecoveryOrchestration | None] = relationship(
+        back_populates="notifications"
+    )
+
+
+class ReliabilityMeasurement(Base):
+    __tablename__ = "reliability_measurements"
+    __table_args__ = (
+        UniqueConstraint("incident_id", name="uq_reliability_incident"),
+        CheckConstraint("recovery_attempt_count >= 0", name="ck_reliability_attempt_count"),
+        Index("ix_reliability_measurements_incident", "incident_id", unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    incident_id: Mapped[int] = mapped_column(
+        ForeignKey(f"{INCIDENT_SCHEMA}.incidents.id", ondelete="RESTRICT"), nullable=False
+    )
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    recovery_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    recovered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    mttd_seconds: Mapped[float | None] = mapped_column(Float)
+    mtta_seconds: Mapped[float | None] = mapped_column(Float)
+    mttr_seconds: Mapped[float | None] = mapped_column(Float)
+    total_recovery_duration_seconds: Mapped[float | None] = mapped_column(Float)
+    recovery_attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    recovery_success: Mapped[bool | None] = mapped_column(Boolean)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=func.now(), onupdate=utc_now, nullable=False
+    )
+
+    incident: Mapped[Incident] = relationship(back_populates="reliability_measurement")
 
 
 class IncidentComment(Base):

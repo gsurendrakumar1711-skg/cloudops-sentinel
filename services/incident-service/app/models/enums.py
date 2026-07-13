@@ -103,3 +103,42 @@ class RiskLevel(StrEnum):
     low = "low"
     medium = "medium"
     high = "high"
+
+
+class OrchestrationState(StrEnum):
+    pending = "pending"
+    evaluating = "evaluating"
+    blocked = "blocked"
+    eligible = "eligible"
+    waiting_for_lock = "waiting_for_lock"
+    executing = "executing"
+    verifying = "verifying"
+    succeeded = "succeeded"
+    failed = "failed"
+    escalated = "escalated"
+    cancelled = "cancelled"
+
+
+class OrchestrationTriggerType(StrEnum):
+    manual = "manual"
+    alert = "alert"
+    system = "system"
+
+
+class CircuitState(StrEnum):
+    closed = "closed"
+    open = "open"
+    half_open = "half_open"
+
+
+class NotificationChannel(StrEnum):
+    log = "log"
+    webhook = "webhook"
+    email_stub = "email_stub"
+
+
+class NotificationDeliveryStatus(StrEnum):
+    pending = "pending"
+    sent = "sent"
+    failed = "failed"
+    skipped = "skipped"

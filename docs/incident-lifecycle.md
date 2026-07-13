@@ -22,6 +22,10 @@ Resolved monitoring events use a narrowly scoped system policy. An active incide
 
 A manually approved `restart_booking_service` attempt may move an eligible active incident to `recovered` only after every mandatory check in `booking_service_standard` passes. The action never moves an incident directly to `resolved`. Failed verification leaves the incident active and records an escalation recommendation. Non-restart policies are recorded as `skipped` and do not alter lifecycle state.
 
+## Orchestrated recovery policy
+
+An eligible manual or alert-triggered orchestration records a bounded transition from an active triage state to `mitigation_in_progress`; the first recovery action also sets `acknowledged_at` for MTTA. Verified success moves to `recovered`. Retry exhaustion, circuit opening, unavailable recovery-agent, database/repeated failure, critical undetermined evidence, maintenance blocking, and timeout can move an active incident to `escalated`. No orchestration moves directly to `resolved`.
+
 ## Auditability
 
 Every state change stores:
@@ -33,4 +37,4 @@ Every state change stores:
 - bounded details
 - UTC timestamp
 
-State transition metrics use only controlled state labels. Sprint 4 adds one allowlisted manual restart; alert ingestion never triggers it, and there is no automatic retry.
+State transition metrics use only controlled labels. Automatic recovery is limited to one exact critical availability alert and remains behind two settings.

@@ -13,9 +13,13 @@ Incident objects live in PostgreSQL schema `incident_management`; booking tables
 | `diagnostic_checks` | Individual persisted check outcomes | Diagnostic-run FK, controlled category/status, duration and sanitized JSONB details |
 | `recovery_policies` | Deterministic allowlisted policy catalogue | Unique name, controlled action/risk, enabled and approval flags, verification profile |
 | `recovery_attempts` | Durable manual action record | Incident/policy/diagnostic FKs, globally unique idempotency key, JSONB precheck/execution/postcheck, controlled status |
+| `recovery_orchestrations` | Persistent recovery state machine | Incident/diagnostic/policy FKs, eligibility, bounded retry, cooldown, lock key, circuit and escalation state |
+| `service_recovery_state` | Per-service coordination | Unique service/environment, lock TTL/owner, cooldown, circuit counters/times, maintenance state |
+| `notifications` | Bounded local delivery records | Controlled channel/status, incident/orchestration FKs, bounded message/attempt/failure fields |
+| `reliability_measurements` | One reliability row per incident | MTTD, MTTA, MTTR, recovery duration, attempt count and success |
 
 All timestamps are UTC-aware. Diagnostic and recovery records remain after incident state changes. Relationships use restrictive foreign keys and no API deletes incidents, evidence, policies, attempts, or audit history.
 
 Evidence JSON is sanitized and bounded before persistence. It excludes secret values, complete environments, Docker inspect objects, mounts, auth data, and unbounded logs. The schema stores *probable cause* and confidence, not a guaranteed root cause.
 
-Recovery attempts are persisted in `running` state before the recovery-agent is called. Success, failure, or skipped outcome and verification evidence are committed afterward. The unique idempotency key prevents the same request from executing twice.
+Recovery attempts are persisted in `running` state before the recovery-agent is called. An optional orchestration FK links Sprint 5 attempts to their state machine. Success, failure, or skipped outcome and verification evidence are committed afterward. The unique idempotency key prevents the same request from executing twice.

@@ -10,6 +10,7 @@ from app.core.config import Settings
 from app.models.entities import (
     AlertEvent,
     Incident,
+    RecoveryOrchestration,
     ServiceRecord,
     pending_incident_number,
 )
@@ -19,6 +20,9 @@ from app.models.enums import (
     BusinessCriticality,
     IncidentSeverity,
     IncidentStatus,
+    CircuitState,
+    OrchestrationState,
+    OrchestrationTriggerType,
 )
 from app.observability.metrics import (
     ALERTS_RECEIVED,
@@ -31,6 +35,7 @@ from app.policies.severity import classify_category, classify_severity
 from app.schemas.alertmanager import AlertmanagerAlert, AlertmanagerWebhook
 from app.services.audit import record_audit
 from app.services.lifecycle import apply_alert_resolution
+from app.orchestration.state import lock_key
 
 logger = logging.getLogger(__name__)
 ACTIVE_STATUSES = (
@@ -39,6 +44,16 @@ ACTIVE_STATUSES = (
     IncidentStatus.investigating,
     IncidentStatus.mitigation_in_progress,
     IncidentStatus.escalated,
+)
+RECOVERY_SYSTEM_ALERTS = frozenset(
+    {
+        "RecoveryCircuitOpen",
+        "RecoveryRetriesExhausted",
+        "RecoveryOrchestrationFailure",
+        "RecoveryAgentUnavailable",
+        "IncidentServiceHighRecoveryFailureRate",
+        "CriticalIncidentNotRecovered",
+    }
 )
 
 
@@ -113,7 +128,7 @@ def _normalize(
         alert_name, labels.get("severity"), settings.incident_default_severity
     )
     category = labels.get("category") or classify_category(alert_name)
-    if category not in {"availability", "dependency", "database", "errors", "latency"}:
+    if category not in {"availability", "dependency", "database", "errors", "latency", "recovery", "incident"}:
         category = classify_category(alert_name)
     summary = annotations.get("summary") or alert_name
     description = annotations.get("description") or summary
@@ -226,7 +241,11 @@ def _process_firing(
         description=normalized.description,
         category=normalized.category,
         severity=normalized.severity,
-        status=IncidentStatus.open,
+        status=(
+            IncidentStatus.escalated
+            if normalized.alert_name in RECOVERY_SYSTEM_ALERTS
+            else IncidentStatus.open
+        ),
         source="alertmanager",
         environment=normalized.environment,
         starts_at=normalized.starts_at,
@@ -246,12 +265,46 @@ def _process_firing(
         action="incident_created",
         resource_type="incident",
         resource_id=str(incident.id),
-        new_state=IncidentStatus.open.value,
-        details={"alert_name": normalized.alert_name},
+        new_state=incident.status.value,
+        details={
+            "alert_name": normalized.alert_name,
+            "recovery_system_alert": normalized.alert_name in RECOVERY_SYSTEM_ALERTS,
+        },
     )
     INCIDENTS_CREATED.labels(
         severity=normalized.severity.value, category=normalized.category
     ).inc()
+    if (
+        settings.auto_recovery_enabled
+        and settings.booking_service_auto_recovery_enabled
+        and normalized.alert_name == "BookingServiceDown"
+        and normalized.severity == IncidentSeverity.critical
+        and normalized.service_name == "booking-service"
+        and normalized.category == "availability"
+    ):
+        orchestration = RecoveryOrchestration(
+            incident=incident,
+            current_state=OrchestrationState.pending,
+            trigger_type=OrchestrationTriggerType.alert,
+            retry_count=0,
+            max_retries=settings.recovery_max_retries,
+            lock_key=lock_key(normalized.service_name, normalized.environment),
+            circuit_state=CircuitState.closed,
+            escalation_required=False,
+        )
+        db.add(orchestration)
+        db.flush()
+        record_audit(
+            db,
+            incident=incident,
+            actor_type=ActorType.system,
+            actor="automatic-recovery",
+            action="recovery_orchestration_queued",
+            resource_type="recovery_orchestration",
+            resource_id=str(orchestration.id),
+            new_state=OrchestrationState.pending.value,
+            details={"durable_before_background_task": True},
+        )
     db.flush()
     logger.info(
         "Incident created from alert",

@@ -1,8 +1,8 @@
 # CloudOps Sentinel
 
-CloudOps Sentinel is a travel-domain SRE platform for monitoring, incident triage, deterministic diagnostics, and controlled local recovery. Sprint 4 connects durable incidents to L1 evidence, L2 probable-cause rules, recovery-policy selection, one manually approved allowlisted restart, post-action verification, and an updated audit timeline.
+CloudOps Sentinel is a travel-domain SRE platform for monitoring, incident triage, deterministic diagnostics, and controlled local recovery. Sprint 5 adds persistent orchestration, bounded retries, cooldown, a service lock, circuit breaker, maintenance mode, escalation, notifications, and reliability measurements around the one allowlisted booking restart.
 
-## Sprint 4 architecture
+## Sprint 5 architecture
 
 ```text
 booking-service -> PostgreSQL
@@ -12,6 +12,10 @@ booking-service -> PostgreSQL
        |                              |       |
        v                              |       +-> diagnostic checks/classifier/policies
     Grafana                           |
+                                      +-> orchestration state -> PostgreSQL
+                                      |        |
+                                      |        +-> lock/retry/cooldown/circuit
+                                      |        +-> notifications/reliability
                                       +-> recovery-agent -> Docker Engine
                                               |
                                               +-> booking-service only
@@ -25,11 +29,19 @@ The platform has seven Compose services:
 | incident-service | `127.0.0.1:8100` | Alert ingestion, incident lifecycle, diagnostics, policy and recovery APIs |
 | Prometheus | `127.0.0.1:9090` | Scrapes booking, incident, and recovery-agent metrics and evaluates rules |
 | Alertmanager | `127.0.0.1:9093` | Groups and routes firing/resolved alerts |
-| Grafana | `127.0.0.1:3000` | Provisioned booking dashboard |
+| Grafana | `127.0.0.1:3000` | Provisioned booking and incident-recovery dashboards |
 | PostgreSQL | Internal only | Booking public schema and isolated incident schema |
 | recovery-agent | Internal only | Bounded container evidence and one booking restart action |
 
 See [architecture](docs/architecture.md) for trust boundaries and data flow.
+
+## Recovery orchestration and safety controls
+
+Only a critical `BookingServiceDown` with high-confidence `booking_service_unavailable` evidence, an enabled low-risk restart policy, both automatic flags, a ready agent, and every persisted safety check can recover automatically. Database, CPU/load, latency, error-rate, readiness, recovery-system, unknown, medium/high-risk, maintenance, open-circuit, cooldown, lock, and exhausted-retry cases do not restart.
+
+The PostgreSQL `service_recovery_state` row serializes recovery for `booking-service + environment`. A bounded TTL prevents stale ownership. Every actual restart starts cooldown. Failed verification schedules at most three persisted retries with bounded backoff; an explicit endpoint processes one due retry without an in-process loop. Three consecutive failures open the circuit; reset time permits one half-open test. Maintenance blocks both automatic orchestration and the legacy manual restart.
+
+Success requires the fixed verification profile and moves an incident to `recovered`, never `resolved`. Retry exhaustion, circuit opening, unavailable agent, repeated/database failure, critical undetermined evidence, maintenance blocking, and stuck orchestration escalate. See [orchestration](docs/recovery-orchestration.md), [automatic recovery](docs/automatic-recovery.md), [retry policy](docs/retry-policy.md), [circuit breaker](docs/circuit-breaker.md), and [maintenance mode](docs/maintenance-mode.md).
 
 ## Setup and safe operation
 
@@ -119,12 +131,24 @@ See [manual recovery](docs/manual-recovery.md) and [verification](docs/verificat
 | GET | `/api/v1/recovery-policies` | List fixed policies |
 | GET | `/api/v1/recovery-policies/recommend` | Read-only deterministic recommendation |
 | POST | `/api/v1/incidents/{id}/recovery-attempts` | Create one controlled manual attempt |
+| POST | `/api/v1/incidents/{id}/orchestrate` | Evaluate and run one explicit orchestration |
+| GET | `/api/v1/incidents/{id}/orchestrations` | Paginated orchestration history |
+| GET | `/api/v1/recovery-orchestrations/{id}` | Orchestration, eligibility, retry, and attempt detail |
+| POST | `/api/v1/recovery-orchestrations/{id}/process-retry` | Process one persisted due retry |
+| GET | `/api/v1/recovery-state/booking-service` | Circuit, cooldown, maintenance, and lock state |
+| POST | `/api/v1/recovery-state/booking-service/reset-circuit` | Audited development-only reset |
+| GET/POST | `/api/v1/recovery-state/booking-service/maintenance` | Read/change maintenance state |
+| GET | `/api/v1/reliability/summary` | Aggregate reliability measures and rates |
+| GET | `/api/v1/reliability/incidents/{id}` | Incident MTTD/MTTA/MTTR/recovery duration |
+| GET | `/api/v1/notifications` | Filtered, paginated durable notifications |
 | GET | `/api/v1/services[/{id}]` | Service catalogue |
 | GET | `/api/v1/audit-logs` | Filtered audit pagination |
 
 Interactive incident-service documentation is at `http://localhost:8100/docs`. Manual host-facing APIs are deliberately unauthenticated for this isolated local environment; production requires authentication/RBAC/TLS.
 
 ## Data model
+
+Sprint 5 adds `recovery_orchestrations`, `service_recovery_state`, `notifications`, and `reliability_measurements`, plus an optional attempt-to-orchestration reference. Migration `20260713_0003` extends the incident-owned schema without altering booking data or earlier migrations.
 
 The incident-service owns PostgreSQL schema `incident_management` and a separate Alembic version table. Sprint 4 adds `diagnostic_runs`, `diagnostic_checks`, and `recovery_policies`, and enriches `recovery_attempts` with policy/diagnostic references, request identity, idempotency, bounded execution evidence, and failure detail. Existing Sprint 1–3 migrations and booking schema remain unchanged. See [database schema](docs/database-schema.md).
 
@@ -141,6 +165,16 @@ Incident-service keeps its existing alert, lifecycle, database, readiness, durat
 | `cloudops_incident_recovery_attempts_total` | action_type, status |
 | `cloudops_incident_recovery_duration_seconds` | action_type |
 | `cloudops_incident_verification_checks_total` | check_name, status |
+| `cloudops_incident_recovery_orchestrations_total` | trigger_type, result |
+| `cloudops_incident_recovery_eligibility_total` | result, reason |
+| `cloudops_incident_recovery_retries_total` | result |
+| `cloudops_incident_recovery_lock_events_total` | result |
+| `cloudops_incident_recovery_circuit_state` | service, environment, state |
+| `cloudops_incident_recovery_cooldown_active` | service, environment |
+| `cloudops_incident_maintenance_mode` | service, environment |
+| `cloudops_incident_recovery_success_rate` | service, environment |
+| `cloudops_incident_mttd_seconds`, `mtta`, `mttr` | service, severity |
+| `cloudops_incident_notifications_total` | channel, event_type, result |
 
 Recovery-agent provides:
 
@@ -159,6 +193,7 @@ make test
 make incident-test
 make diagnostics-test
 make recovery-agent-test
+make orchestration-test
 make prometheus-check
 make alertmanager-check
 make verify
@@ -194,13 +229,19 @@ docker compose logs --tail 100 recovery-agent
 - [High CPU/load](docs/runbooks/high-cpu-load.md)
 - [Repeated application failure](docs/runbooks/repeated-application-failure.md)
 - [Recovery-agent down](docs/runbooks/recovery-agent-down.md)
+- [Recovery circuit open](docs/runbooks/recovery-circuit-open.md)
+- [Retries exhausted](docs/runbooks/retries-exhausted.md)
+- [Recovery orchestration failed](docs/runbooks/recovery-orchestration-failed.md)
+- [Critical incident not recovered](docs/runbooks/critical-incident-not-recovered.md)
+- [Maintenance blocked recovery](docs/runbooks/maintenance-mode-blocked-recovery.md)
+- [Recovery lock contention](docs/runbooks/recovery-lock-contention.md)
 - Existing alert and incident runbooks remain applicable.
 
-## Honest limitations and Sprint 5
+## Honest limitations and Sprint 6
 
-- No alert-triggered or background automatic remediation
-- No retries, cooldown, circuit breaker, distributed lock, or maintenance mode
-- No notifications or automatic escalation workflow
+- FastAPI background tasks are a local handoff, not a distributed durable queue
+- PostgreSQL logical locking coordinates this single-host design, not multiple regions
+- Email is a persistence/logging stub; webhook delivery is optional and bounded
 - No production authentication/RBAC/TLS for host-facing manual APIs
 - Local shared secrets rather than a managed secret store
 - Docker socket access is isolated to recovery-agent but remains a powerful single-host trust boundary
@@ -208,4 +249,4 @@ docker compose logs --tail 100 recovery-agent
 - Local single-host Compose design; no cloud, Kubernetes, Terraform, or Ansible deployment
 - No AI/ML diagnosis, arbitrary command execution, shell access, Loki, or distributed tracing
 
-Sprint 5 may add explicitly designed recovery safety controls, persistent coordination, retries/cooldowns/circuit breaking, notifications, escalation, and MTTR reporting. None is pre-implemented in Sprint 4.
+Sprint 6 may add CI/CD, security scanning, GitHub/demo polish, and final portfolio documentation. It is not implemented here.
