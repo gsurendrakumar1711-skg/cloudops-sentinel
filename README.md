@@ -1,216 +1,194 @@
 # CloudOps Sentinel
 
-CloudOps Sentinel is a travel-domain Site Reliability Engineering platform for service monitoring, incident diagnostics, and future controlled recovery. Sprint 2 keeps the Day 1 FastAPI/PostgreSQL booking workload and adds a complete local application-observability foundation: Prometheus metrics and rules, request correlation, structured access logs, bounded failure demonstrations, an automatically provisioned Grafana dashboard, runbooks, and automated tests.
+CloudOps Sentinel is a travel-domain Site Reliability Engineering platform for service monitoring, incident triage, and future controlled recovery. Sprint 3 connects the existing booking workload and observability stack to Alertmanager and a durable incident-management service.
 
-## Architecture
+## Sprint 3 architecture
 
 ```text
-Client -> booking-service (FastAPI / SQLAlchemy) -> PostgreSQL
-                    |
-                    +-- /metrics -> Prometheus -> Grafana
-                                      |
-                                      +-- local pending/firing alert rules
+booking-service -> PostgreSQL
+       |
+       v
+   Prometheus -> Alertmanager -> incident-service -> PostgreSQL incident_management schema
+       |
+       v
+     Grafana
 ```
 
-Prometheus evaluates rules locally; Alertmanager is planned for Sprint 3. See [docs/architecture.md](docs/architecture.md) for boundaries and data flow.
+The flow provides validated alert ingestion, deterministic severity/category policy, fingerprint/service/environment correlation, incident lifecycle APIs, alert-event history, comments, statistics, and an audit trail. It does not execute diagnostics or recovery. See [docs/architecture.md](docs/architecture.md).
 
-| Service | Host port | Purpose |
-| --- | ---: | --- |
-| booking-service | 8000 | Booking API, health, metrics, and local-only simulations |
-| Prometheus | 9090 | Metrics storage, queries, targets, and local alert evaluation |
-| Grafana | 3000 | Automatically provisioned booking-service dashboard |
-| PostgreSQL | internal only | Persistent booking database |
+| Service | Local endpoint | Purpose |
+| --- | --- | --- |
+| booking-service | `127.0.0.1:8000` | Booking workload, health, metrics, controlled simulations |
+| incident-service | `127.0.0.1:8100` | Alert ingestion, incident lifecycle, query and audit APIs |
+| Prometheus | `127.0.0.1:9090` | Scrapes both APIs and evaluates alert rules |
+| Alertmanager | `127.0.0.1:9093` | Groups and routes firing/resolved alerts |
+| Grafana | `127.0.0.1:3000` | Provisioned booking-service dashboard |
+| PostgreSQL | internal only | Booking public schema and isolated incident schema |
 
-The services use the named `cloudops_sentinel_network`. PostgreSQL, Prometheus, and Grafana data remain in named volumes after `docker compose down`.
+## Setup and startup
 
-## Prerequisites and setup
-
-- Docker Engine with Docker Compose v2
-- GNU Make (optional convenience wrapper)
-- Python 3.12 (only for host-based unit tests)
-
-Create a local environment file and replace the example development credentials:
+Requirements are Docker Engine with Compose v2 and optionally GNU Make.
 
 ```bash
 cp .env.example .env
-```
-
-Never commit `.env`, real credentials, tokens, or production database URLs. `SIMULATION_ENABLED=true` is appropriate only for an isolated local demonstration; production should set it to `false`.
-
-For a host Python environment:
-
-```bash
-python -m venv .venv
-source .venv/bin/activate  # Windows PowerShell: .venv\Scripts\Activate.ps1
-pip install -r services/booking-service/requirements.txt
-python -m pytest services/booking-service
-```
-
-## Start and use the platform
-
-```bash
+# Replace all development-only passwords and ALERT_WEBHOOK_TOKEN.
 docker compose build
 docker compose up -d
 docker compose ps
 ```
 
-Open:
-
-- Booking API docs: `http://localhost:8000/docs`
-- Prometheus targets: `http://localhost:9090/targets`
-- Prometheus rules: `http://localhost:9090/rules`
-- Grafana: `http://localhost:3000`
-
-Grafana uses `GRAFANA_ADMIN_USER` and `GRAFANA_ADMIN_PASSWORD` from `.env`. The examples are `admin` and `change-me-local-only`; change them for local use. No manual data-source or dashboard setup is required.
-
-Stop services without deleting data:
+Do not commit `.env`. Normal shutdown preserves every named volume:
 
 ```bash
 docker compose down
 ```
 
-`make clean` explicitly removes local named volumes and should be used only when their data is no longer needed. Normal `down` does not remove volumes.
+Never use `docker compose down -v` in normal operation. `make clean` is guarded and refuses to remove local volumes unless the exact explicit confirmation value is supplied after separate approval.
 
-## Application endpoints
+## Alert flow and webhook security
+
+Prometheus scrapes the booking and incident services every 15 seconds and sends evaluated rules to Alertmanager. Alertmanager groups by `alertname`, `service`, and `environment`, waits 10 seconds for a local group, and sends firing and resolved notifications to the internal incident webhook.
+
+Alertmanager uses its standard HTTP Bearer authorization configuration. Compose writes `ALERT_WEBHOOK_TOKEN` to a permission-restricted ephemeral file at runtime; the token is absent from the URL, committed YAML, application logs, and stored payloads. Malformed payloads return 400, missing/invalid authentication returns 401/403, and accepted batches return 202.
+
+Manual lifecycle APIs are deliberately unauthenticated for isolated local development. Authentication and RBAC are mandatory before production use; no fake JWT layer is claimed here. See [docs/alertmanager-integration.md](docs/alertmanager-integration.md).
+
+## Severity and category classification
+
+Priority is a valid alert `severity` label, then centralized alert-name policy, then `INCIDENT_DEFAULT_SEVERITY`.
+
+| Alert | Severity | Category |
+| --- | --- | --- |
+| BookingServiceDown | critical | availability |
+| BookingServiceReadinessFailed | critical | dependency |
+| BookingServiceDatabaseErrors | high | database |
+| BookingServiceHighErrorRate | warning | errors |
+| BookingServiceHighLatency | warning | latency |
+| Unknown alert | configured default | unknown |
+
+Classification is deterministic; no AI or predictive logic is used.
+
+## Deduplication and incident identity
+
+Incident numbers use `INC-YYYY-NNNNNN`. A firing alert deduplicates only when fingerprint, service, and environment all match an active incident and its last alert falls within `INCIDENT_DEDUP_WINDOW_SECONDS` (default 300). Deduplication increments occurrence count and persists a new alert event and audit record. Alert name alone never correlates incidents.
+
+With `INCIDENT_AUTO_RESOLVE_ENABLED=true`, a resolved notification resolves the newest matching active incident. When false, it moves to recovered for manual resolution. Duplicate resolved notifications are idempotent no-ops.
+
+## Incident lifecycle
+
+```text
+open -> acknowledged -> investigating -> mitigation_in_progress -> recovered -> resolved
+open/acknowledged/investigating/mitigation_in_progress -> escalated
+open -> suppressed
+```
+
+The API exposes explicit actions rather than arbitrary states. Invalid transitions return 409. The first acknowledgement and final resolution timestamps are retained, and every transition is audited. See [docs/incident-lifecycle.md](docs/incident-lifecycle.md).
+
+## Database foundation
+
+The incident-service uses the existing PostgreSQL instance but owns an independent `incident_management` schema and Alembic version table.
+
+- `services`: monitored service catalogue
+- `incidents`: human-readable incident and lifecycle state
+- `alert_events`: validated sanitized JSONB payload evidence
+- `audit_logs`: actor/action/state history
+- `incident_comments`: bounded operator notes
+- `recovery_attempts`: persistence foundation only; there is no execution logic
+
+See [docs/database-schema.md](docs/database-schema.md).
+
+## Incident API catalogue
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/health/live` | Confirms the application process is serving |
-| GET | `/health/ready` | Runs a real lightweight PostgreSQL check; returns 503 on failure |
-| GET | `/metrics` | Prometheus text exposition |
-| GET | `/api/bookings` | Lists bookings newest first |
-| POST | `/api/bookings` | Validates and creates a booking |
+| POST | `/api/v1/alerts/alertmanager` | Authenticated Alertmanager batch ingestion |
+| GET | `/api/v1/incidents` | Filtered, newest-first paginated incidents |
+| GET | `/api/v1/incidents/{id}` | Incident, service, events, audit, comments, recovery foundation |
+| GET | `/api/v1/incidents/by-number/{number}` | Human-readable lookup |
+| POST | `/api/v1/incidents/{id}/acknowledge` | Open to acknowledged |
+| POST | `/api/v1/incidents/{id}/investigate` | Acknowledged to investigating |
+| POST | `/api/v1/incidents/{id}/start-mitigation` | Investigating to mitigation |
+| POST | `/api/v1/incidents/{id}/mark-recovered` | Mitigation to recovered |
+| POST | `/api/v1/incidents/{id}/resolve` | Recovered to resolved with summary |
+| POST | `/api/v1/incidents/{id}/escalate` | Escalate an eligible active incident |
+| POST | `/api/v1/incidents/{id}/comments` | Add bounded plain-text operator comment |
+| GET | `/api/v1/incidents/{id}/timeline` | Chronological alert/audit/comment timeline |
+| GET | `/api/v1/incidents/statistics/summary` | Counts and mean acknowledgement/resolution durations |
+| GET | `/api/v1/services[/{id}]` | Service catalogue |
+| GET | `/api/v1/audit-logs` | Filtered audit pagination |
 
-Example:
+List filters include status, severity, service, category, environment, and ISO-8601 creation bounds. Page size defaults to 20 and is capped at 100. Interactive docs are at `http://localhost:8100/docs`.
 
-```bash
-curl -X POST http://localhost:8000/api/bookings \
-  -H "Content-Type: application/json" \
-  -H "X-Request-ID: local-demo-001" \
-  -d '{"passenger_name":"Ada Lovelace","flight_number":"AI101","origin":"DEL","destination":"LHR","booking_status":"confirmed"}'
-```
+## Incident metrics
 
-## Metrics catalogue
+The incident-service exposes `/metrics` using a private registry:
 
-All custom metrics use the `cloudops_booking_` prefix and bounded labels. Dynamic request values, SQL, exception messages, credentials, request bodies, and raw paths are not metric labels.
+| Metric | Purpose |
+| --- | --- |
+| `cloudops_incident_alerts_received_total` | Validated alerts by bounded name/status/severity |
+| `cloudops_incident_incidents_created_total` | Created incidents by severity/category |
+| `cloudops_incident_incidents_deduplicated_total` | Correlated repeat alerts |
+| `cloudops_incident_incident_state_transitions_total` | Controlled state changes |
+| `cloudops_incident_webhook_errors_total` | Bounded authentication/validation/processing failures |
+| `cloudops_incident_database_errors_total` | Bounded operation/error classification |
+| `cloudops_incident_processing_duration_seconds` | Processing latency histogram |
+| `cloudops_incident_readiness_status` | Latest database readiness result |
+| `cloudops_incident_application_info` | Service/version/environment identity |
 
-| Metric | Type | Labels / meaning |
-| --- | --- | --- |
-| `cloudops_booking_http_requests_total` | Counter | method, normalized route, status code |
-| `cloudops_booking_http_request_duration_seconds` | Histogram | method and normalized route |
-| `cloudops_booking_http_requests_in_progress` | Gauge | active requests by method and normalized route |
-| `cloudops_booking_operations_total` | Counter | create/list result |
-| `cloudops_booking_database_operation_duration_seconds` | Histogram | predefined database operation |
-| `cloudops_booking_database_errors_total` | Counter | predefined operation and bounded error type |
-| `cloudops_booking_readiness_status` | Gauge | 1 after successful readiness; 0 after failure |
-| `cloudops_booking_application_info` | Gauge | service, version, environment; constant value 1 |
-| `cloudops_booking_simulation_events_total` | Counter | bounded simulation type and lifecycle result |
-
-Prometheus scrapes `/metrics` every 15 seconds and evaluates rules every 15 seconds.
-
-## Request IDs and structured logs
-
-The middleware accepts a non-empty `X-Request-ID` containing only letters, numbers, `.`, `_`, `:`, or `-`, up to 128 characters. Missing or invalid values are replaced with a UUID, and every response includes `X-Request-ID`. A `contextvars` value prevents request context from leaking between concurrent requests.
-
-Exactly one JSON access event is emitted per completed request with timestamp, level, logger, message, request ID, method, normalized route, raw path, status, duration, client host, service, version, and environment. Raw paths are allowed in logs but not metric labels. Bodies, authorization headers, passwords, tokens, credentials, and database URLs are never logged. Uvicorn access logs are disabled to avoid duplicates.
-
-## Controlled local failure simulations
-
-> **Safety warning:** These endpoints exist only for controlled local reliability demonstrations. Do not publicly expose them in production. Set `SIMULATION_ENABLED=false` in production; every simulation route then returns 404.
-
-| Method | Path | Bounds and behavior |
-| --- | --- | --- |
-| POST | `/simulation/latency` | `delay_ms` 100–10000; delays only its own async request |
-| POST | `/simulation/http-error` | returns only 500, 502, 503, or 504 |
-| POST | `/simulation/database-check` | read-only SQLAlchemy `SELECT 1` |
-| POST | `/simulation/cpu` | 1–15 seconds, 10–80%; bounded daemon worker thread |
-| GET | `/simulation/status` | current process-local CPU simulation state |
-
-Only one CPU simulation can run in a process. Conflicts return 409. The work ends automatically and never uses shell commands, subprocesses, container controls, process termination, host changes, arbitrary file access, or data deletion. The lock is in-process; multiple replicas would require a distributed lock.
-
-Examples:
-
-```bash
-curl -X POST http://localhost:8000/simulation/latency -H "Content-Type: application/json" -d '{"delay_ms":1200}'
-curl -X POST http://localhost:8000/simulation/http-error -H "Content-Type: application/json" -d '{"status_code":503}'
-curl -X POST http://localhost:8000/simulation/database-check
-curl -X POST http://localhost:8000/simulation/cpu -H "Content-Type: application/json" -d '{"duration_seconds":2,"intensity_percent":20}'
-curl http://localhost:8000/simulation/status
-```
-
-## Grafana dashboard
-
-Grafana provisions the Prometheus data source and **CloudOps Sentinel — Booking Service Overview** dashboard at startup. Its 16 panels cover availability, readiness, overall/2xx/4xx/5xx traffic, p50/p95/p99 latency, in-progress requests, create/list operations, database error rate, database p95 latency, simulations, and recent volume by normalized route. The default range is six hours with a 15-second refresh. It intentionally contains no host or container CPU/memory panels because those exporters are outside this sprint.
-
-## Alert rules and runbooks
-
-Local thresholds are intentionally short enough for demonstrations. Production deployments should tune durations using real traffic and error-budget data, especially the 30-second availability/readiness windows.
-
-| Alert | Local condition | Runbook |
-| --- | --- | --- |
-| BookingServiceDown | scrape target down for 30 seconds | [booking-service-down.md](docs/runbooks/booking-service-down.md) |
-| BookingServiceHighErrorRate | 5xx ratio over 10% for 1 minute | [high-error-rate.md](docs/runbooks/high-error-rate.md) |
-| BookingServiceHighLatency | p95 over 1 second for 1 minute | [high-latency.md](docs/runbooks/high-latency.md) |
-| BookingServiceReadinessFailed | readiness gauge 0 for 30 seconds | [readiness-failed.md](docs/runbooks/readiness-failed.md) |
-| BookingServiceDatabaseErrors | database errors in a five-minute window | [database-errors.md](docs/runbooks/database-errors.md) |
-
-Validate configuration and rules with the exact pinned Prometheus image:
-
-```bash
-make prometheus-check
-```
+Incident IDs, fingerprints, raw payloads, exception messages, tokens, and database URLs are not metric labels.
 
 ## Tests and verification
 
-Unit tests use an isolated in-memory SQLite database and do not require PostgreSQL or internet access after the image is built:
-
 ```bash
 make test
-# equivalent
-docker compose run --rm --no-deps booking-service python -m pytest
+make incident-test
+make prometheus-check
+make alertmanager-check
+make verify
 ```
 
-Static and integration checks:
+Equivalent test commands:
 
 ```bash
-docker compose config --quiet
-make prometheus-check
-make verify
-docker compose build
-docker compose up -d
-docker compose ps
-curl -i http://localhost:8000/health/live
-curl -i http://localhost:8000/health/ready
-curl -i http://localhost:8000/metrics
-curl -s http://localhost:9090/api/v1/targets
-curl -s http://localhost:3000/api/health
-docker compose logs --tail 100 booking-service
-docker compose down
-docker compose ps
-docker volume ls
+docker compose run --rm --no-deps booking-service python -m pytest
+docker compose run --rm --no-deps incident-service python -m pytest
 ```
 
-Never use `docker compose down -v` during normal operation.
+Useful live checks:
 
-## Troubleshooting
+```bash
+docker compose ps
+curl -i http://localhost:8000/health/ready
+curl -i http://localhost:8100/health/ready
+curl -i http://localhost:8100/metrics
+curl -i http://localhost:9090/-/healthy
+curl -i http://localhost:9093/-/healthy
+curl -i http://localhost:3000/api/health
+docker compose logs --tail 100 incident-service
+docker compose logs --tail 100 alertmanager
+```
 
-- **Booking service unhealthy:** inspect `docker compose logs --tail 100 booking-service` and `postgres`, then check both health endpoints.
-- **Prometheus target down:** verify the booking service is healthy, `/metrics` is reachable, and both services share `cloudops_sentinel_network`.
-- **Rules not loaded:** run `make prometheus-check`, then inspect Prometheus logs and `http://localhost:9090/rules`.
-- **Grafana dashboard missing:** inspect Grafana provisioning logs, confirm the dashboard JSON is mounted, and query `/api/search?query=CloudOps` with local credentials.
-- **Port already used:** change `BOOKING_SERVICE_PORT`, `PROMETHEUS_PORT`, or `GRAFANA_PORT` in `.env`.
-- **Simulation routes return 404:** confirm this is an isolated local environment before setting `SIMULATION_ENABLED=true`.
+Operational references:
+
+- [Incident management](docs/incident-management.md)
+- [Incident lifecycle](docs/incident-lifecycle.md)
+- [Alertmanager integration](docs/alertmanager-integration.md)
+- [Database schema](docs/database-schema.md)
+- [Incident-service-down runbook](docs/runbooks/incident-service-down.md)
 
 ## Current limitations
 
-- No Alertmanager or notifications yet
-- No incident-management API or incident database tables yet
-- No automated recovery or container restart actions yet
-- Simulation locking is in-process and single-instance
-- No host/container CPU or memory monitoring yet
-- No cloud deployment, Terraform, Ansible, or Kubernetes yet
-- No distributed tracing, Loki, or external exporters yet
+- No automatic L1/L2 diagnostics
+- No remediation or recovery execution
+- No retry, cooldown, or recovery circuit breaker
+- No external notifications
+- No authentication/RBAC for manual incident APIs
+- Local shared webhook token rather than managed production secrets/TLS
+- Database row locking is local PostgreSQL coordination; no cross-system distributed lock
+- No host/container exporters or new incident Grafana dashboard
+- No cloud deployment, Kubernetes, Terraform, or Ansible
+- No Loki or distributed tracing
 
-## Planned Sprint 3 scope
+## Sprint 4 roadmap
 
-Sprint 3 may add Alertmanager, incident-management persistence/API, controlled L1/L2 diagnostics, notifications, and carefully governed recovery workflows. Those features are not implemented or claimed in Sprint 2.
+Sprint 4 may add controlled L1/L2 diagnostics and policy evaluation. It must preserve this audit boundary and must not infer permission to execute recovery. Recovery verification, notifications, MTTR workflows, and guarded action controls remain later work.

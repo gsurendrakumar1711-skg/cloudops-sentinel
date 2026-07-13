@@ -46,6 +46,69 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  incident-service:
+    build:
+      context: ./services/incident-service
+    environment:
+      INCIDENT_SERVICE_NAME: ${INCIDENT_SERVICE_NAME:-incident-service}
+      INCIDENT_SERVICE_VERSION: ${INCIDENT_SERVICE_VERSION:-0.3.0}
+      INCIDENT_ENVIRONMENT: ${INCIDENT_ENVIRONMENT:-development}
+      INCIDENT_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      ALERT_WEBHOOK_TOKEN: ${ALERT_WEBHOOK_TOKEN:?set ALERT_WEBHOOK_TOKEN in .env}
+      INCIDENT_DEDUP_WINDOW_SECONDS: ${INCIDENT_DEDUP_WINDOW_SECONDS:-300}
+      INCIDENT_AUTO_RESOLVE_ENABLED: ${INCIDENT_AUTO_RESOLVE_ENABLED:-true}
+      INCIDENT_DEFAULT_SEVERITY: ${INCIDENT_DEFAULT_SEVERITY:-warning}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "127.0.0.1:${INCIDENT_SERVICE_PORT:-8100}:8100"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - sentinel
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8100/health/ready', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager:v0.32.1
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        umask 077
+        printf '%s' "$${ALERT_WEBHOOK_TOKEN}" > /tmp/alert_webhook_token
+        exec /bin/alertmanager \
+          --config.file=/etc/alertmanager/alertmanager.yml \
+          --storage.path=/alertmanager \
+          --cluster.listen-address=
+    environment:
+      ALERT_WEBHOOK_TOKEN: ${ALERT_WEBHOOK_TOKEN:?set ALERT_WEBHOOK_TOKEN in .env}
+    ports:
+      - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
+    volumes:
+      - ./observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_data:/alertmanager
+    depends_on:
+      incident-service:
+        condition: service_healthy
+    networks:
+      - sentinel
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "--quiet", "http://localhost:9093/-/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
   prometheus:
     image: prom/prometheus:v3.11.3
     command:
@@ -60,6 +123,10 @@ services:
       - prometheus_data:/prometheus
     depends_on:
       booking-service:
+        condition: service_healthy
+      incident-service:
+        condition: service_healthy
+      alertmanager:
         condition: service_healthy
     networks:
       - sentinel
@@ -105,6 +172,8 @@ volumes:
     name: cloudops_sentinel_prometheus_data
   grafana_data:
     name: cloudops_sentinel_grafana_data
+  alertmanager_data:
+    name: cloudops_sentinel_alertmanager_data
 
 networks:
   sentinel:
