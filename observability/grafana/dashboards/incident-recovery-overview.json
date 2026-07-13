@@ -1,0 +1,181 @@
+{
+  "annotations": {"list": []},
+  "description": "Persistent recovery orchestration, safety controls, notifications, and reliability signals for CloudOps Sentinel.",
+  "editable": false,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 5, "w": 6, "x": 0, "y": 0},
+      "id": 1,
+      "options": {"colorMode": "value", "graphMode": "area", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"expr": "sum(cloudops_incident_active_incidents)", "legendFormat": "active", "refId": "A"}],
+      "title": "Active incidents",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 5, "w": 6, "x": 6, "y": 0},
+      "id": 2,
+      "options": {"displayMode": "gradient", "orientation": "horizontal", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"expr": "sum by (severity) (cloudops_incident_active_incidents)", "legendFormat": "{{severity}}", "refId": "A"}],
+      "title": "Incidents by severity",
+      "type": "bargauge"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 5, "w": 6, "x": 12, "y": 0},
+      "id": 3,
+      "options": {"displayMode": "gradient", "orientation": "horizontal", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"expr": "sum by (result) (increase(cloudops_incident_recovery_orchestrations_total[$__range]))", "legendFormat": "{{result}}", "refId": "A"}],
+      "title": "Recovery orchestrations by result",
+      "type": "bargauge"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"max": 1, "min": 0, "unit": "percentunit"}, "overrides": []},
+      "gridPos": {"h": 5, "w": 6, "x": 18, "y": 0},
+      "id": 4,
+      "options": {"colorMode": "background", "graphMode": "area", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"expr": "sum(rate(cloudops_incident_recovery_orchestrations_total{trigger_type=\"alert\",result=\"succeeded\"}[$__rate_interval])) / clamp_min(sum(rate(cloudops_incident_recovery_orchestrations_total{trigger_type=\"alert\",result=~\"succeeded|failed|escalated\"}[$__rate_interval])), 0.000000001)", "legendFormat": "automatic success rate", "refId": "A"}],
+      "title": "Automatic recovery success rate",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 6, "w": 6, "x": 0, "y": 5},
+      "id": 5,
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi"}},
+      "targets": [{"expr": "sum by (status) (increase(cloudops_incident_recovery_attempts_total[$__rate_interval]))", "legendFormat": "{{status}}", "refId": "A"}],
+      "title": "Recovery attempts",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 6, "w": 6, "x": 6, "y": 5},
+      "id": 6,
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi"}},
+      "targets": [{"expr": "sum by (result) (increase(cloudops_incident_recovery_retries_total[$__rate_interval]))", "legendFormat": "{{result}}", "refId": "A"}],
+      "title": "Retry count",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"max": 1, "min": 0, "unit": "bool"}, "overrides": []},
+      "gridPos": {"h": 6, "w": 4, "x": 12, "y": 5},
+      "id": 7,
+      "options": {"displayMode": "gradient", "orientation": "horizontal", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"expr": "cloudops_incident_recovery_circuit_state{service=\"booking-service\"}", "legendFormat": "{{state}}", "refId": "A"}],
+      "title": "Circuit state",
+      "type": "bargauge"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"max": 1, "min": 0, "unit": "bool"}, "overrides": []},
+      "gridPos": {"h": 6, "w": 4, "x": 16, "y": 5},
+      "id": 8,
+      "options": {"colorMode": "background", "graphMode": "none", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"expr": "cloudops_incident_recovery_cooldown_active{service=\"booking-service\"}", "legendFormat": "cooldown", "refId": "A"}],
+      "title": "Cooldown status",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"max": 1, "min": 0, "unit": "bool"}, "overrides": []},
+      "gridPos": {"h": 6, "w": 4, "x": 20, "y": 5},
+      "id": 9,
+      "options": {"colorMode": "background", "graphMode": "none", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"expr": "cloudops_incident_maintenance_mode{service=\"booking-service\"}", "legendFormat": "maintenance", "refId": "A"}],
+      "title": "Maintenance mode",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "gridPos": {"h": 5, "w": 4, "x": 0, "y": 11},
+      "id": 10,
+      "options": {"colorMode": "value", "graphMode": "area", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"expr": "avg(cloudops_incident_mttd_seconds)", "legendFormat": "MTTD", "refId": "A"}],
+      "title": "MTTD",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "gridPos": {"h": 5, "w": 4, "x": 4, "y": 11},
+      "id": 11,
+      "options": {"colorMode": "value", "graphMode": "area", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"expr": "avg(cloudops_incident_mtta_seconds)", "legendFormat": "MTTA", "refId": "A"}],
+      "title": "MTTA",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "gridPos": {"h": 5, "w": 4, "x": 8, "y": 11},
+      "id": 12,
+      "options": {"colorMode": "value", "graphMode": "area", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"expr": "avg(cloudops_incident_mttr_seconds)", "legendFormat": "MTTR", "refId": "A"}],
+      "title": "MTTR",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "gridPos": {"h": 5, "w": 6, "x": 12, "y": 11},
+      "id": 13,
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi"}},
+      "targets": [{"expr": "histogram_quantile(0.95, sum by (le, result) (rate(cloudops_incident_recovery_execution_duration_seconds_bucket[$__rate_interval])))", "legendFormat": "p95 {{result}}", "refId": "A"}],
+      "title": "Recovery duration",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 5, "w": 6, "x": 18, "y": 11},
+      "id": 14,
+      "options": {"displayMode": "gradient", "orientation": "horizontal", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"expr": "sum by (reason) (increase(cloudops_incident_recovery_escalations_total[$__range]))", "legendFormat": "{{reason}}", "refId": "A"}],
+      "title": "Escalation count",
+      "type": "bargauge"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 7, "w": 12, "x": 0, "y": 16},
+      "id": 15,
+      "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi"}},
+      "targets": [{"expr": "sum by (channel, result) (increase(cloudops_incident_notifications_total[$__rate_interval]))", "legendFormat": "{{channel}} / {{result}}", "refId": "A"}],
+      "title": "Notifications by result",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"max": 1, "min": 0, "unit": "percentunit"}, "overrides": []},
+      "gridPos": {"h": 7, "w": 12, "x": 12, "y": 16},
+      "id": 16,
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "single"}},
+      "targets": [{"expr": "sum(rate(cloudops_incident_recovery_attempts_total{status=\"succeeded\"}[$__rate_interval])) / clamp_min(sum(rate(cloudops_incident_recovery_attempts_total[$__rate_interval])), 0.000000001)", "legendFormat": "success rate", "refId": "A"}],
+      "title": "Recovery success over time",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "15s",
+  "schemaVersion": 41,
+  "tags": ["cloudops-sentinel", "incident-recovery", "development"],
+  "templating": {"list": []},
+  "time": {"from": "now-6h", "to": "now"},
+  "timezone": "browser",
+  "title": "CloudOps Sentinel — Incident Recovery Overview",
+  "uid": "cloudops-incident-recovery",
+  "version": 1,
+  "weekStart": ""
+}

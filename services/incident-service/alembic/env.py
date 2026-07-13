@@ -12,8 +12,12 @@ from app.models import (  # noqa: F401
     DiagnosticRun,
     Incident,
     IncidentComment,
+    Notification,
+    RecoveryOrchestration,
     RecoveryAttempt,
     RecoveryPolicy,
+    ReliabilityMeasurement,
+    ServiceRecoveryState,
     ServiceRecord,
 )
 

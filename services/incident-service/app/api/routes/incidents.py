@@ -12,7 +12,9 @@ from app.api.serializers import (
     diagnostic_run_dict,
     incident_detail_dict,
     incident_dict,
+    notification_dict,
     recovery_attempt_dict,
+    recovery_orchestration_dict,
 )
 from app.db.session import get_db
 from app.models.entities import Incident, IncidentComment, ServiceRecord
@@ -25,6 +27,7 @@ from app.schemas.incidents import (
 )
 from app.services.audit import record_audit
 from app.services.lifecycle import InvalidTransitionError, transition_incident
+from app.reliability.service import reliability_measurement_dict
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
 DatabaseSession = Annotated[Session, Depends(get_db)]
@@ -294,5 +297,29 @@ def timeline(incident_id: int, db: DatabaseSession) -> dict[str, Any]:
         }
         for attempt in incident.recovery_attempts
     )
+    entries.extend(
+        {
+            "type": "recovery_orchestration",
+            "timestamp": item.created_at,
+            "data": recovery_orchestration_dict(item, include_attempts=False),
+        }
+        for item in incident.recovery_orchestrations
+    )
+    entries.extend(
+        {
+            "type": "notification",
+            "timestamp": item.created_at,
+            "data": notification_dict(item),
+        }
+        for item in incident.notifications
+    )
+    if incident.reliability_measurement is not None:
+        entries.append(
+            {
+                "type": "reliability_measurement",
+                "timestamp": incident.reliability_measurement.created_at,
+                "data": reliability_measurement_dict(incident.reliability_measurement),
+            }
+        )
     entries.sort(key=lambda entry: entry["timestamp"])
     return {"incident_id": incident.id, "items": entries}

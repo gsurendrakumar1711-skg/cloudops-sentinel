@@ -102,6 +102,97 @@ VERIFICATION_CHECKS = Counter(
     ("check_name", "status"),
     registry=REGISTRY,
 )
+RECOVERY_ORCHESTRATIONS = Counter(
+    "cloudops_incident_recovery_orchestrations_total",
+    "Recovery orchestrations by controlled trigger and terminal result.",
+    ("trigger_type", "result"),
+    registry=REGISTRY,
+)
+ACTIVE_INCIDENTS = Gauge(
+    "cloudops_incident_active_incidents",
+    "Current active booking-service incidents by controlled severity.",
+    ("severity",),
+    registry=REGISTRY,
+)
+RECOVERY_ELIGIBILITY = Counter(
+    "cloudops_incident_recovery_eligibility_total",
+    "Recovery eligibility evaluations by bounded eligibility result and reason code.",
+    ("eligible", "reason_code"),
+    registry=REGISTRY,
+)
+RECOVERY_RETRIES = Counter(
+    "cloudops_incident_recovery_retries_total",
+    "Bounded recovery retry events by controlled result.",
+    ("result",),
+    registry=REGISTRY,
+)
+RECOVERY_LOCK_EVENTS = Counter(
+    "cloudops_incident_recovery_lock_events_total",
+    "Persistent service recovery lock events by controlled result.",
+    ("result",),
+    registry=REGISTRY,
+)
+RECOVERY_CIRCUIT_STATE = Gauge(
+    "cloudops_incident_recovery_circuit_state",
+    "Service recovery circuit state as a one-hot gauge.",
+    ("service", "environment", "state"),
+    registry=REGISTRY,
+)
+RECOVERY_COOLDOWN_ACTIVE = Gauge(
+    "cloudops_incident_recovery_cooldown_active",
+    "Whether restart cooldown is active for the service.",
+    ("service", "environment"),
+    registry=REGISTRY,
+)
+MAINTENANCE_MODE = Gauge(
+    "cloudops_incident_maintenance_mode",
+    "Whether recovery maintenance mode is active for the service.",
+    ("service", "environment"),
+    registry=REGISTRY,
+)
+RECOVERY_SUCCESS_RATE = Gauge(
+    "cloudops_incident_recovery_success_rate",
+    "Successful recoveries divided by all completed recoveries.",
+    ("service", "environment"),
+    registry=REGISTRY,
+)
+INCIDENT_MTTR_SECONDS = Gauge(
+    "cloudops_incident_mttr_seconds",
+    "Latest measured time to recovery in seconds.",
+    ("service", "severity"),
+    registry=REGISTRY,
+)
+INCIDENT_MTTD_SECONDS = Gauge(
+    "cloudops_incident_mttd_seconds",
+    "Latest measured time to detection in seconds.",
+    ("service", "severity"),
+    registry=REGISTRY,
+)
+INCIDENT_MTTA_SECONDS = Gauge(
+    "cloudops_incident_mtta_seconds",
+    "Latest measured time to acknowledgement in seconds.",
+    ("service", "severity"),
+    registry=REGISTRY,
+)
+RECOVERY_EXECUTION_DURATION = Histogram(
+    "cloudops_incident_recovery_execution_duration_seconds",
+    "End-to-end orchestration attempt duration by controlled result.",
+    ("result",),
+    buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30, 60),
+    registry=REGISTRY,
+)
+RECOVERY_ESCALATIONS = Counter(
+    "cloudops_incident_recovery_escalations_total",
+    "Recovery escalations by controlled reason.",
+    ("reason",),
+    registry=REGISTRY,
+)
+NOTIFICATIONS_TOTAL = Counter(
+    "cloudops_incident_notifications_total",
+    "Notification deliveries by controlled channel, event, and result.",
+    ("channel", "event_type", "result"),
+    registry=REGISTRY,
+)
 
 KNOWN_ALERT_NAMES: Final = frozenset(
     {
@@ -110,6 +201,12 @@ KNOWN_ALERT_NAMES: Final = frozenset(
         "BookingServiceDatabaseErrors",
         "BookingServiceHighErrorRate",
         "BookingServiceHighLatency",
+        "RecoveryCircuitOpen",
+        "RecoveryRetriesExhausted",
+        "RecoveryOrchestrationFailure",
+        "RecoveryAgentUnavailable",
+        "IncidentServiceHighRecoveryFailureRate",
+        "CriticalIncidentNotRecovered",
     }
 )
 
@@ -134,3 +231,29 @@ def classify_database_error(exc: BaseException) -> str:
 
 def observe_database_error(operation: str, exc: BaseException) -> None:
     DATABASE_ERRORS.labels(operation=operation, error_type=classify_database_error(exc)).inc()
+
+
+def refresh_persistence_metrics() -> None:
+    from sqlalchemy import func, select
+
+    from app.db.session import SessionLocal
+    from app.models.entities import Incident, ServiceRecord
+    from app.models.enums import IncidentSeverity, IncidentStatus
+
+    active = (
+        IncidentStatus.open,
+        IncidentStatus.acknowledged,
+        IncidentStatus.investigating,
+        IncidentStatus.mitigation_in_progress,
+        IncidentStatus.escalated,
+    )
+    with SessionLocal() as db:
+        for severity in IncidentSeverity:
+            count = db.scalar(
+                select(func.count(Incident.id)).join(Incident.service).where(
+                    Incident.status.in_(active),
+                    Incident.severity == severity,
+                    ServiceRecord.name == "booking-service",
+                )
+            ) or 0
+            ACTIVE_INCIDENTS.labels(severity=severity.value).set(count)

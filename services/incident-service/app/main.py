@@ -12,8 +12,9 @@ from app.api.routes.health import router as health_router
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
 from app.db.session import SessionLocal
-from app.observability.metrics import REGISTRY, set_application_info
+from app.observability.metrics import REGISTRY, refresh_persistence_metrics, set_application_info
 from app.observability.middleware import RequestContextMiddleware
+from app.orchestration.state import get_service_state, sync_state_metrics
 from app.recovery.policies import ensure_recovery_policies
 from app.services.alert_processor import ensure_booking_service
 
@@ -35,10 +36,18 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             with SessionLocal() as db:
                 ensure_booking_service(db, settings.incident_environment)
                 ensure_recovery_policies(db)
+                state = get_service_state(
+                    db, "booking-service", settings.incident_environment
+                )
+                sync_state_metrics(state)
                 db.commit()
         else:
             with SessionLocal() as db:
                 ensure_recovery_policies(db)
+                state = get_service_state(
+                    db, "booking-service", settings.incident_environment
+                )
+                sync_state_metrics(state)
                 db.commit()
         yield
 
@@ -46,7 +55,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         title="CloudOps Sentinel Incident Service",
         version=settings.incident_service_version,
         description=(
-            "Sprint 4 deterministic diagnostics and manual recovery foundation. "
+            "Sprint 5 persistent recovery orchestration and reliability controls. "
             "Manual lifecycle, diagnostics, and recovery APIs are "
             "unauthenticated for isolated local development and require authentication "
             "and RBAC before production use."
@@ -60,6 +69,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
     @application.get("/metrics", include_in_schema=False)
     def metrics() -> Response:
+        refresh_persistence_metrics()
         return Response(
             content=generate_latest(REGISTRY), headers={"Content-Type": CONTENT_TYPE_LATEST}
         )

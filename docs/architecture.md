@@ -1,6 +1,6 @@
 # CloudOps Sentinel architecture
 
-Sprint 4 connects durable incidents to deterministic diagnostics, probable-cause classification, recovery-policy selection, and one manually approved local recovery action.
+Sprint 5 wraps the deterministic Sprint 4 action in persistent eligibility, locking, cooldown, retries, circuit breaking, maintenance, escalation, notification, and reliability controls.
 
 ```text
 Client ---> booking-service ----------------------------> PostgreSQL
@@ -12,7 +12,10 @@ Client ---> booking-service ----------------------------> PostgreSQL
                 |               v                             |
                 +--------> incident-service ------------------+
                               |       |
-                              |       +--> diagnostics and policy engine
+                              |       +--> diagnostics, policy, and orchestration engine
+                              |                  |
+                              |                  +--> PostgreSQL lock/circuit/cooldown/retry state
+                              |                  +--> notifications and reliability measurements
                               |                  |
                               | internal token   | fixed diagnostic/restart APIs
                               v                  v
@@ -31,4 +34,4 @@ The recovery-agent is a separate security boundary. It alone mounts `/var/run/do
 
 Only booking-service (8000), incident-service (8100), Prometheus (9090), Alertmanager (9093), and Grafana (3000) bind to `127.0.0.1`. PostgreSQL and recovery-agent remain internal. Named PostgreSQL, Prometheus, Alertmanager, and Grafana volumes survive normal `docker compose down`.
 
-Manual incident and recovery APIs are intentionally unauthenticated at the host boundary for isolated local development; recovery-agent calls still require its internal token. Production use requires external authentication, authorization, TLS, and a narrower container-control mechanism than a Docker socket.
+Alert ingestion returns after durable persistence and uses a lightweight FastAPI background task for the local automatic path. PostgreSQL is the durable source of truth; there is no distributed queue or production scheduler. Manual APIs remain unauthenticated at the host boundary for isolated development. Production requires authentication, authorization, TLS, a durable queue, and a narrower control mechanism than a Docker socket.

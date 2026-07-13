@@ -68,3 +68,83 @@ groups:
           summary: Booking service database errors detected
           description: At least one bounded booking-service database error was recorded in the last five minutes.
           runbook_url: docs/runbooks/database-errors.md
+
+  - name: recovery-orchestration
+    rules:
+      - alert: RecoveryCircuitOpen
+        expr: cloudops_incident_recovery_circuit_state{service="booking-service",state="open"} == 1
+        for: 1m
+        labels:
+          severity: critical
+          service: incident-service
+          category: recovery
+        annotations:
+          summary: Booking recovery circuit is open
+          description: Repeated verified recovery failures opened the booking-service recovery circuit.
+          runbook_url: docs/runbooks/recovery-circuit-open.md
+
+      - alert: RecoveryRetriesExhausted
+        expr: increase(cloudops_incident_recovery_retries_total{result="exhausted"}[10m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+          service: incident-service
+          category: recovery
+        annotations:
+          summary: Recovery retries are exhausted
+          description: A bounded booking recovery orchestration exhausted its persisted retry allowance.
+          runbook_url: docs/runbooks/retries-exhausted.md
+
+      - alert: RecoveryOrchestrationFailure
+        expr: increase(cloudops_incident_recovery_orchestrations_total{result=~"failed|escalated"}[10m]) > 0
+        for: 1m
+        labels:
+          severity: high
+          service: incident-service
+          category: recovery
+        annotations:
+          summary: Recovery orchestration failed
+          description: At least one controlled recovery orchestration failed or escalated in the last ten minutes.
+          runbook_url: docs/runbooks/recovery-orchestration-failed.md
+
+      - alert: RecoveryAgentUnavailable
+        expr: up{job="recovery-agent"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: recovery-agent
+          category: recovery
+        annotations:
+          summary: Recovery agent is unavailable
+          description: The internal allowlisted recovery boundary has been unavailable for one minute; no automatic restart is permitted.
+          runbook_url: docs/runbooks/recovery-agent-down.md
+
+      - alert: IncidentServiceHighRecoveryFailureRate
+        expr: |
+          sum(increase(cloudops_incident_recovery_attempts_total{status="failed"}[15m]))
+          /
+          clamp_min(sum(increase(cloudops_incident_recovery_attempts_total[15m])), 1)
+          > 0.5
+          and
+          sum(increase(cloudops_incident_recovery_attempts_total[15m])) >= 3
+        for: 2m
+        labels:
+          severity: high
+          service: incident-service
+          category: recovery
+        annotations:
+          summary: Recovery failure rate is high
+          description: More than half of at least three recovery attempts failed during the last fifteen minutes.
+          runbook_url: docs/runbooks/recovery-orchestration-failed.md
+
+      - alert: CriticalIncidentNotRecovered
+        expr: cloudops_incident_active_incidents{severity="critical"} > 0
+        for: 10m
+        labels:
+          severity: critical
+          service: incident-service
+          category: incident
+        annotations:
+          summary: Critical incident remains unrecovered
+          description: At least one critical incident has remained active for ten minutes.
+          runbook_url: docs/runbooks/critical-incident-not-recovered.md

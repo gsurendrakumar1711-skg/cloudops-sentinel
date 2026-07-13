@@ -5,8 +5,12 @@ from app.models.entities import (
     DiagnosticRun,
     Incident,
     IncidentComment,
+    Notification,
+    RecoveryOrchestration,
     RecoveryAttempt,
     RecoveryPolicy,
+    ReliabilityMeasurement,
+    ServiceRecoveryState,
     ServiceRecord,
 )
 
@@ -17,7 +21,11 @@ __all__ = [
     "DiagnosticRun",
     "Incident",
     "IncidentComment",
+    "Notification",
+    "RecoveryOrchestration",
     "RecoveryAttempt",
     "RecoveryPolicy",
+    "ReliabilityMeasurement",
+    "ServiceRecoveryState",
     "ServiceRecord",
 ]

@@ -1,4 +1,4 @@
-.PHONY: build up down logs test migrate clean prometheus-check alertmanager-check incident-test diagnostics-test recovery-agent-test observability-up incident-up smoke-test recovery-agent-logs diagnostic-demo manual-recovery-demo verify
+.PHONY: build up down logs test migrate clean prometheus-check alertmanager-check incident-test diagnostics-test recovery-agent-test orchestration-test observability-up incident-up smoke-test recovery-agent-logs diagnostic-demo manual-recovery-demo recovery-state circuit-status maintenance-on maintenance-off recovery-demo auto-recovery-demo reliability-summary notification-demo verify
 
 build:
 	docker compose build
@@ -26,14 +26,16 @@ diagnostics-test:
 recovery-agent-test:
 	docker compose run --rm --no-deps recovery-agent python -m pytest
 
+orchestration-test:
+	docker compose run --rm --no-deps incident-service python -m pytest tests/test_orchestration_eligibility.py tests/test_orchestration_controls.py tests/test_orchestration_api.py tests/test_automatic_orchestration.py tests/test_notifications_reliability.py
+
 migrate:
 	docker compose run --rm booking-service alembic upgrade head
 	docker compose run --rm incident-service alembic upgrade head
 
 clean:
-	@echo "WARNING: this removes all local CloudOps Sentinel named volumes and data."
-	@test "$(CONFIRM)" = "REMOVE_LOCAL_VOLUMES" || (echo "Refusing. Re-run with CONFIRM=REMOVE_LOCAL_VOLUMES only after explicit approval." && exit 1)
-	docker compose down --volumes --remove-orphans
+	@echo "Safe clean stops project containers and preserves all named volumes."
+	docker compose down
 
 prometheus-check:
 	docker run --rm --entrypoint promtool -v "$(CURDIR)/observability/prometheus:/etc/prometheus:ro" prom/prometheus:v3.11.3 check config /etc/prometheus/prometheus.yml
@@ -68,6 +70,31 @@ manual-recovery-demo:
 	@test -n "$(POLICY_ID)" || (echo "Set POLICY_ID to the recommended policy ID." && exit 1)
 	@test -n "$(IDEMPOTENCY_KEY)" || (echo "Set IDEMPOTENCY_KEY to a new bounded unique value." && exit 1)
 	curl --fail-with-body -X POST -H "Content-Type: application/json" -d '{"policy_id":$(POLICY_ID),"actor":"make-manual-recovery-demo","approval_confirmed":true,"idempotency_key":"$(IDEMPOTENCY_KEY)"}' "http://localhost:8100/api/v1/incidents/$(INCIDENT_ID)/recovery-attempts"
+
+recovery-state:
+	curl --fail http://localhost:8100/api/v1/recovery-state/booking-service
+
+circuit-status: recovery-state
+
+maintenance-on:
+	curl --fail-with-body -X POST -H "Content-Type: application/json" -d '{"enabled":true,"actor":"make-maintenance","reason":"local controlled maintenance"}' http://localhost:8100/api/v1/recovery-state/booking-service/maintenance
+
+maintenance-off:
+	curl --fail-with-body -X POST -H "Content-Type: application/json" -d '{"enabled":false,"actor":"make-maintenance","reason":"local maintenance complete"}' http://localhost:8100/api/v1/recovery-state/booking-service/maintenance
+
+recovery-demo:
+	@test -n "$(INCIDENT_ID)" || (echo "Set INCIDENT_ID to an existing diagnosed incident ID." && exit 1)
+	curl --fail-with-body -X POST -H "Content-Type: application/json" -d '{"actor":"make-recovery-demo","trigger_type":"manual"}' "http://localhost:8100/api/v1/incidents/$(INCIDENT_ID)/orchestrate"
+
+auto-recovery-demo:
+	@echo "Stopping booking-service once. Prometheus/Alertmanager and the allowlisted local policy will control recovery."
+	docker compose stop booking-service
+
+reliability-summary:
+	curl --fail http://localhost:8100/api/v1/reliability/summary
+
+notification-demo:
+	curl --fail 'http://localhost:8100/api/v1/notifications?page=1&page_size=20'
 
 verify:
 	docker compose config --quiet
