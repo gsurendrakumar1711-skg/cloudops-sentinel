@@ -9,6 +9,10 @@ class Settings(BaseSettings):
     app_name: str = "CloudOps Sentinel Booking Service"
     database_url: str
     log_level: str = "INFO"
+    service_name: str = "booking-service"
+    service_version: str = "0.2.0"
+    environment: str = "development"
+    simulation_enabled: bool = True
 
 
 @lru_cache

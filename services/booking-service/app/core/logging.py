@@ -3,6 +3,8 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from app.core.request_context import get_request_id
+
 
 class JsonFormatter(logging.Formatter):
     _reserved = frozenset(logging.makeLogRecord({}).__dict__)
@@ -14,6 +16,9 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "message": record.getMessage(),
         }
+        request_id = get_request_id()
+        if request_id is not None and not hasattr(record, "request_id"):
+            payload["request_id"] = request_id
         payload.update(
             {
                 key: value
@@ -30,4 +35,3 @@ def configure_logging(level: str) -> None:
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter())
     logging.basicConfig(level=level.upper(), handlers=[handler], force=True)
-

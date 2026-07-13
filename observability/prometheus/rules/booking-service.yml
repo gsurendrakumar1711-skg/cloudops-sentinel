@@ -1,0 +1,70 @@
+groups:
+  - name: booking-service
+    rules:
+      - alert: BookingServiceDown
+        expr: up{job="booking-service"} == 0
+        for: 30s
+        labels:
+          severity: critical
+          service: booking-service
+          category: availability
+        annotations:
+          summary: Booking service is unavailable
+          description: Prometheus has been unable to scrape the booking service for 30 seconds.
+          runbook_url: docs/runbooks/booking-service-down.md
+
+      - alert: BookingServiceHighErrorRate
+        expr: |
+          sum(rate(cloudops_booking_http_requests_total{job="booking-service",status_code=~"5.."}[5m]))
+          /
+          clamp_min(sum(rate(cloudops_booking_http_requests_total{job="booking-service"}[5m])), 0.000000001)
+          > 0.10
+        for: 1m
+        labels:
+          severity: warning
+          service: booking-service
+          category: errors
+        annotations:
+          summary: Booking service 5xx error rate is high
+          description: More than 10% of booking-service requests have returned 5xx responses for one minute.
+          runbook_url: docs/runbooks/high-error-rate.md
+
+      - alert: BookingServiceHighLatency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(cloudops_booking_http_request_duration_seconds_bucket{job="booking-service"}[5m]))
+          ) > 1
+        for: 1m
+        labels:
+          severity: warning
+          service: booking-service
+          category: latency
+        annotations:
+          summary: Booking service p95 latency is high
+          description: The booking-service p95 request latency has exceeded one second for one minute.
+          runbook_url: docs/runbooks/high-latency.md
+
+      - alert: BookingServiceReadinessFailed
+        expr: cloudops_booking_readiness_status{job="booking-service"} == 0
+        for: 30s
+        labels:
+          severity: critical
+          service: booking-service
+          category: dependency
+        annotations:
+          summary: Booking service is not ready
+          description: The latest booking-service PostgreSQL readiness check failed for 30 seconds.
+          runbook_url: docs/runbooks/readiness-failed.md
+
+      - alert: BookingServiceDatabaseErrors
+        expr: sum(increase(cloudops_booking_database_errors_total{job="booking-service"}[5m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+          service: booking-service
+          category: database
+        annotations:
+          summary: Booking service database errors detected
+          description: At least one bounded booking-service database error was recorded in the last five minutes.
+          runbook_url: docs/runbooks/database-errors.md
