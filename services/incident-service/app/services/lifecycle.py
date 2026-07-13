@@ -87,6 +87,37 @@ def apply_alert_resolution(
     return incident
 
 
+def apply_verified_recovery(db: Session, incident: Incident, *, actor: str) -> Incident:
+    allowed = {
+        IncidentStatus.open,
+        IncidentStatus.acknowledged,
+        IncidentStatus.investigating,
+        IncidentStatus.mitigation_in_progress,
+    }
+    previous = incident.status
+    if previous not in allowed:
+        raise InvalidTransitionError(
+            f"Verified recovery from {previous.value} is not allowed"
+        )
+    _apply_transition(incident, IncidentStatus.recovered)
+    record_audit(
+        db,
+        incident=incident,
+        actor_type=ActorType.user,
+        actor=actor,
+        action="verified_recovery_applied",
+        resource_type="incident",
+        resource_id=str(incident.id),
+        previous_state=previous.value,
+        new_state=IncidentStatus.recovered.value,
+        details={"verification_required": True},
+    )
+    STATE_TRANSITIONS.labels(
+        from_state=previous.value, to_state=IncidentStatus.recovered.value
+    ).inc()
+    return incident
+
+
 def _apply_transition(
     incident: Incident, target: IncidentStatus, *, resolution_summary: str | None = None
 ) -> None:

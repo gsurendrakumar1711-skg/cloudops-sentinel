@@ -4,6 +4,8 @@ from copy import deepcopy
 
 os.environ["INCIDENT_DATABASE_URL"] = "sqlite+pysqlite:///:memory:"
 os.environ["ALERT_WEBHOOK_TOKEN"] = "test-webhook-token"
+os.environ["RECOVERY_AGENT_TOKEN"] = "test-recovery-token"
+os.environ["RECOVERY_VERIFICATION_DELAY_SECONDS"] = "0"
 os.environ["INCIDENT_ENVIRONMENT"] = "development"
 os.environ["INCIDENT_AUTO_RESOLVE_ENABLED"] = "true"
 os.environ["LOG_LEVEL"] = "WARNING"

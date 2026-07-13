@@ -29,3 +29,12 @@ scrape_configs:
         labels:
           service: incident-service
           environment: development
+
+  - job_name: recovery-agent
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - recovery-agent:8200
+        labels:
+          service: recovery-agent
+          environment: development

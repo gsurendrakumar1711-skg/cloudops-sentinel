@@ -1,0 +1,1 @@
+"""Allowlisted diagnostic check implementations."""

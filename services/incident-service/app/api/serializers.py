@@ -3,9 +3,12 @@ from typing import Any
 from app.models.entities import (
     AlertEvent,
     AuditLog,
+    DiagnosticCheck,
+    DiagnosticRun,
     Incident,
     IncidentComment,
     RecoveryAttempt,
+    RecoveryPolicy,
     ServiceRecord,
 )
 
@@ -101,14 +104,82 @@ def recovery_attempt_dict(attempt: RecoveryAttempt) -> dict[str, Any]:
     return {
         "id": attempt.id,
         "incident_id": attempt.incident_id,
+        "policy_id": attempt.policy_id,
+        "diagnostic_run_id": attempt.diagnostic_run_id,
         "action": attempt.action,
+        "action_type": attempt.action_type.value if attempt.action_type else None,
         "attempt_number": attempt.attempt_number,
         "status": attempt.status.value,
         "started_at": attempt.started_at,
         "completed_at": attempt.completed_at,
+        "requested_by": attempt.requested_by,
+        "approved_by": attempt.approved_by,
+        "precheck_result": attempt.precheck_result,
+        "execution_result": attempt.execution_result,
+        "postcheck_result": attempt.postcheck_result,
+        "failure_reason": attempt.failure_reason,
+        "request_id": attempt.request_id,
+        "idempotency_key": attempt.idempotency_key,
         "output_summary": attempt.output_summary,
         "verification_result": attempt.verification_result,
         "created_at": attempt.created_at,
+    }
+
+
+def diagnostic_check_dict(check: DiagnosticCheck) -> dict[str, Any]:
+    return {
+        "id": check.id,
+        "diagnostic_run_id": check.diagnostic_run_id,
+        "check_name": check.check_name,
+        "check_category": check.check_category.value,
+        "status": check.status.value,
+        "started_at": check.started_at,
+        "completed_at": check.completed_at,
+        "duration_ms": check.duration_ms,
+        "summary": check.summary,
+        "details_json": check.details_json,
+        "created_at": check.created_at,
+    }
+
+
+def diagnostic_run_dict(
+    run: DiagnosticRun, *, include_checks: bool = True
+) -> dict[str, Any]:
+    result = {
+        "id": run.id,
+        "incident_id": run.incident_id,
+        "diagnostic_level": run.diagnostic_level.value,
+        "trigger_type": run.trigger_type.value,
+        "status": run.status.value,
+        "started_at": run.started_at,
+        "completed_at": run.completed_at,
+        "duration_ms": run.duration_ms,
+        "probable_cause": run.probable_cause,
+        "confidence": run.confidence.value if run.confidence else None,
+        "summary": run.summary,
+        "evidence_json": run.evidence_json,
+        "recommendations_json": run.recommendations_json,
+        "created_at": run.created_at,
+    }
+    if include_checks:
+        result["checks"] = [diagnostic_check_dict(check) for check in run.checks]
+    return result
+
+
+def recovery_policy_dict(policy: RecoveryPolicy) -> dict[str, Any]:
+    return {
+        "id": policy.id,
+        "name": policy.name,
+        "description": policy.description,
+        "incident_category": policy.incident_category,
+        "probable_cause": policy.probable_cause,
+        "action_type": policy.action_type.value,
+        "enabled": policy.enabled,
+        "risk_level": policy.risk_level.value,
+        "requires_manual_approval": policy.requires_manual_approval,
+        "verification_profile": policy.verification_profile,
+        "created_at": policy.created_at,
+        "updated_at": policy.updated_at,
     }
 
 
@@ -122,6 +193,9 @@ def incident_detail_dict(incident: Incident) -> dict[str, Any]:
             "comments": [comment_dict(comment) for comment in incident.comments],
             "recovery_attempts": [
                 recovery_attempt_dict(attempt) for attempt in incident.recovery_attempts
+            ],
+            "diagnostic_runs": [
+                diagnostic_run_dict(run) for run in incident.diagnostic_runs
             ],
         }
     )
