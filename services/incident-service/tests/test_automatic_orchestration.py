@@ -76,7 +76,12 @@ def test_booking_service_down_triggers_background_orchestration(
         "BookingServiceHighErrorRate",
         "BookingServiceHighLatency",
         "BookingServiceHighCPU",
+        "CriticalIncidentNotRecovered",
+        "IncidentServiceHighRecoveryFailureRate",
+        "RecoveryAgentUnavailable",
         "RecoveryCircuitOpen",
+        "RecoveryOrchestrationFailure",
+        "RecoveryRetriesExhausted",
     ),
 )
 def test_other_alerts_never_trigger_automatic_recovery(
@@ -87,7 +92,10 @@ def test_other_alerts_never_trigger_automatic_recovery(
     alert_name: str,
 ) -> None:
     enable_auto(client, monkeypatch)
-    with patch("app.orchestration.engine.restart_booking_service") as restart:
+    with (
+        patch("app.orchestration.engine.run_diagnostics") as diagnostics,
+        patch("app.orchestration.engine.restart_booking_service") as restart,
+    ):
         response = client.post(
             "/api/v1/alerts/alertmanager",
             json=payload_factory(alert_name=alert_name, fingerprint=f"auto-block-{alert_name}"),
@@ -97,6 +105,7 @@ def test_other_alerts_never_trigger_automatic_recovery(
     assert client.get(
         f"/api/v1/incidents/{incident_id}/orchestrations"
     ).json()["total"] == 0
+    diagnostics.assert_not_called()
     restart.assert_not_called()
 
 
@@ -126,4 +135,3 @@ def test_maintenance_blocks_automatic_recovery(
     assert item["eligibility_reason"] == "MAINTENANCE_MODE"
     assert item["current_state"] == "escalated"
     restart.assert_not_called()
-

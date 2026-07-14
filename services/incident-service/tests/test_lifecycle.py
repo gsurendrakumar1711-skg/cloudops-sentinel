@@ -93,6 +93,28 @@ def test_escalation_from_open(
     assert response.status_code == 200
     assert response.json()["status"] == "escalated"
 
+    resolved = client.post(
+        f"/api/v1/incidents/{incident_id}/resolve",
+        json={
+            "actor": "incident-commander",
+            "resolution_summary": "Service health revalidated after escalation",
+        },
+        headers={"X-Request-ID": "manual-escalated-resolution"},
+    )
+    detail = client.get(f"/api/v1/incidents/{incident_id}").json()
+    assert resolved.status_code == 200
+    assert resolved.json()["status"] == "resolved"
+    assert detail["resolved_at"] is not None
+    assert detail["resolution_summary"] == "Service health revalidated after escalation"
+    audit = detail["audit_timeline"][-1]
+    assert audit["previous_state"] == "escalated"
+    assert audit["new_state"] == "resolved"
+    assert audit["actor"] == "incident-commander"
+    assert audit["details_json"] == {
+        "request_id": "manual-escalated-resolution",
+        "resolution_summary": "Service health revalidated after escalation",
+    }
+
 
 def test_invalid_transition_returns_409_and_resolved_is_terminal(
     client: TestClient,
@@ -129,9 +151,22 @@ def test_resolve_requires_summary(
     assert client.post(
         f"/api/v1/incidents/{incident_id}/resolve", json={"actor": "sre"}
     ).status_code == 422
+    assert client.post(
+        f"/api/v1/incidents/{incident_id}/resolve",
+        json={"actor": "   ", "resolution_summary": "Service restored"},
+    ).status_code == 422
+    assert client.post(
+        f"/api/v1/incidents/{incident_id}/resolve",
+        json={"actor": "sre", "resolution_summary": "   "},
+    ).status_code == 422
 
 
-@pytest.mark.parametrize("endpoint", ["acknowledge", "investigate", "start-mitigation"])
+@pytest.mark.parametrize(
+    "endpoint", ["acknowledge", "investigate", "start-mitigation", "resolve"]
+)
 def test_unknown_incident_returns_404(client: TestClient, endpoint: str) -> None:
-    response = client.post(f"/api/v1/incidents/999/{endpoint}", json={"actor": "sre"})
+    payload = {"actor": "sre"}
+    if endpoint == "resolve":
+        payload["resolution_summary"] = "Service restored"
+    response = client.post(f"/api/v1/incidents/999/{endpoint}", json=payload)
     assert response.status_code == 404

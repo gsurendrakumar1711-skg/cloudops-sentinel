@@ -21,6 +21,7 @@ from app.models.enums import (
 from app.observability.metrics import RECOVERY_ELIGIBILITY
 from app.orchestration.cooldown import cooldown_active
 from app.orchestration.state import VERIFICATION_PROFILES, as_utc, utc_now
+from app.policies.alerts import is_recovery_system_alert
 
 ACTIVE_INCIDENT_STATES = frozenset(
     {
@@ -51,6 +52,7 @@ REASON_EXPLANATIONS: dict[str, tuple[str, str]] = {
     "REPEATED_FAILURE_PATTERN": ("Recent evidence shows a repeated application failure pattern.", "Stop restarting and escalate."),
     "DATABASE_DEPENDENCY_FAILURE": ("Evidence indicates a database dependency failure.", "Escalate the dependency; do not restart booking-service."),
     "CATEGORY_NOT_AVAILABILITY": ("Only an availability incident can use this restart policy.", "Use the matching non-restart runbook."),
+    "SYSTEM_ALERT_RECOVERY_BLOCKED": ("Recovery-system alerts cannot trigger booking recovery.", "Investigate the monitoring or recovery control without restarting booking-service."),
     "IDEMPOTENCY_BLOCKED": ("An active or successful orchestration already covers this incident.", "Inspect the existing orchestration."),
     "RECOVERY_AGENT_UNAVAILABLE": ("The internal recovery-agent is not ready.", "Restore the recovery boundary and escalate."),
     "VERIFICATION_PROFILE_MISSING": ("The policy has no supported verification profile.", "Fix the policy before recovery."),
@@ -99,6 +101,8 @@ def evaluate_eligibility(
     else:
         if incident.status not in ACTIVE_INCIDENT_STATES:
             blockers.append("INCIDENT_NOT_ACTIVE")
+        if is_recovery_system_alert(incident.alert_name):
+            blockers.append("SYSTEM_ALERT_RECOVERY_BLOCKED")
         if incident.category != "availability":
             blockers.append("CATEGORY_NOT_AVAILABILITY")
         if (

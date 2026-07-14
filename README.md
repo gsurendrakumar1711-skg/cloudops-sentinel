@@ -24,14 +24,14 @@ A travel booking outage is time-sensitive, but “restart it” is not a safe di
 - Booking create/list APIs with PostgreSQL and forward Alembic migrations
 - Liveness, dependency-aware readiness, structured JSON logs, and request correlation IDs
 - Controlled Prometheus metrics, 11 alert rules, authenticated Alertmanager delivery, and two Grafana dashboards
-- Incident creation, fingerprint/service/environment deduplication, lifecycle, comments, statistics, and audit timeline
+- Incident creation, exact active-lifecycle alert correlation, resolved delivery, controlled escalation resolution, comments, statistics, and audit timeline
 - Deterministic L1 application/database/network/container/business/configuration evidence
 - Deterministic L2 probable-cause classification with confidence and safe recommendations
 - Fixed recovery policy catalogue and a separate internal recovery-agent boundary
 - Explicit manual approval and narrowly eligible automatic recovery
 - Durable idempotency, PostgreSQL lock TTL, cooldown, bounded retries, closed/open/half-open circuit breaker, and maintenance mode
 - Mandatory post-recovery checks, escalation, persisted notifications, and MTTD/MTTA/MTTR/recovery measurements
-- 165 service tests plus repository, observability, smoke, and full verification scripts
+- 182 service tests plus repository, observability, smoke, and full verification scripts
 - GitHub Actions gates for tests, Compose, Ruff, Bandit, Gitleaks, pip-audit, Trivy, and final status aggregation
 
 ## Architecture
@@ -253,10 +253,11 @@ Prometheus scrapes the three application services every 15 seconds. Rules cover 
 open -> acknowledged -> investigating -> mitigation_in_progress -> recovered -> resolved
   |          |                 |                   |
   +----------+-----------------+-------------------+-> escalated
+                                                        `-> resolved
   `-> suppressed
 ```
 
-Invalid transitions return conflict responses. `resolved` and `suppressed` are terminal. Audit events capture actor, action, resource, previous/new state, bounded detail, and UTC time.
+Invalid transitions return conflict responses. A bounded actor-and-summary request can resolve an escalated incident; `resolved` and `suppressed` are terminal. Firing alerts correlate on fingerprint, alert name, service, environment, and source for the full active lifecycle, while resolved Alertmanager deliveries close only the canonical match and are idempotent. Audit events capture actor, action, resource, previous/new state, bounded detail, and UTC time.
 
 ## Diagnostics and recovery orchestration
 

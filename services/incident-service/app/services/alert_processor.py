@@ -1,6 +1,6 @@
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from time import perf_counter
 
 from sqlalchemy import select
@@ -31,6 +31,7 @@ from app.observability.metrics import (
     PROCESSING_DURATION,
     metric_alert_name,
 )
+from app.policies.alerts import is_recovery_system_alert
 from app.policies.severity import classify_category, classify_severity
 from app.schemas.alertmanager import AlertmanagerAlert, AlertmanagerWebhook
 from app.services.audit import record_audit
@@ -44,16 +45,6 @@ ACTIVE_STATUSES = (
     IncidentStatus.investigating,
     IncidentStatus.mitigation_in_progress,
     IncidentStatus.escalated,
-)
-RECOVERY_SYSTEM_ALERTS = frozenset(
-    {
-        "RecoveryCircuitOpen",
-        "RecoveryRetriesExhausted",
-        "RecoveryOrchestrationFailure",
-        "RecoveryAgentUnavailable",
-        "IncidentServiceHighRecoveryFailureRate",
-        "CriticalIncidentNotRecovered",
-    }
 )
 
 
@@ -104,7 +95,7 @@ def process_webhook(
             if normalized.status == AlertStatus.firing:
                 results.append(_process_firing(db, batch, alert, normalized, settings))
             else:
-                results.append(_process_resolved(db, batch, alert, normalized, settings))
+                results.append(_process_resolved(db, batch, alert, normalized))
         db.commit()
         return results
     except Exception:
@@ -170,23 +161,41 @@ def _active_incident(
     db: Session,
     normalized: NormalizedAlert,
     service_id: int,
-    *,
-    cutoff: datetime | None = None,
 ) -> Incident | None:
     statement = (
         select(Incident)
         .where(
             Incident.alert_fingerprint == normalized.fingerprint,
+            Incident.alert_name == normalized.alert_name,
             Incident.service_id == service_id,
             Incident.environment == normalized.environment,
+            Incident.source == "alertmanager",
             Incident.status.in_(ACTIVE_STATUSES),
         )
-        .order_by(Incident.last_alert_at.desc(), Incident.id.desc())
+        .order_by(Incident.created_at.asc(), Incident.id.asc())
         .with_for_update()
     )
-    if cutoff is not None:
-        statement = statement.where(Incident.last_alert_at >= cutoff)
     return db.scalar(statement.limit(1))
+
+
+def _latest_correlated_event_status(
+    db: Session, normalized: NormalizedAlert, service_id: int
+) -> AlertStatus | None:
+    return db.scalar(
+        select(AlertEvent.alert_status)
+        .join(AlertEvent.incident)
+        .where(
+            AlertEvent.alert_name == normalized.alert_name,
+            AlertEvent.fingerprint == normalized.fingerprint,
+            Incident.alert_name == normalized.alert_name,
+            Incident.alert_fingerprint == normalized.fingerprint,
+            Incident.service_id == service_id,
+            Incident.environment == normalized.environment,
+            Incident.source == "alertmanager",
+        )
+        .order_by(AlertEvent.received_at.desc(), AlertEvent.id.desc())
+        .limit(1)
+    )
 
 
 def _process_firing(
@@ -198,11 +207,14 @@ def _process_firing(
 ) -> dict[str, object]:
     now = datetime.now(UTC)
     service = _service_for(db, normalized)
-    cutoff = now - timedelta(seconds=settings.incident_dedup_window_seconds)
-    incident = _active_incident(db, normalized, service.id, cutoff=cutoff)
+    incident = _active_incident(db, normalized, service.id)
     if incident is not None:
         incident.occurrence_count += 1
         incident.last_alert_at = now
+        incident.title = normalized.summary
+        incident.description = normalized.description
+        incident.category = normalized.category
+        incident.severity = normalized.severity
         _add_alert_event(db, incident, batch, alert, normalized, now)
         record_audit(
             db,
@@ -214,7 +226,10 @@ def _process_firing(
             resource_id=str(incident.id),
             previous_state=incident.status.value,
             new_state=incident.status.value,
-            details={"occurrence_count": incident.occurrence_count},
+            details={
+                "correlation_scope": "active_lifecycle",
+                "occurrence_count": incident.occurrence_count,
+            },
         )
         INCIDENTS_DEDUPLICATED.labels(
             alert_name=metric_alert_name(normalized.alert_name)
@@ -243,7 +258,7 @@ def _process_firing(
         severity=normalized.severity,
         status=(
             IncidentStatus.escalated
-            if normalized.alert_name in RECOVERY_SYSTEM_ALERTS
+            if is_recovery_system_alert(normalized.alert_name)
             else IncidentStatus.open
         ),
         source="alertmanager",
@@ -268,7 +283,7 @@ def _process_firing(
         new_state=incident.status.value,
         details={
             "alert_name": normalized.alert_name,
-            "recovery_system_alert": normalized.alert_name in RECOVERY_SYSTEM_ALERTS,
+            "recovery_system_alert": is_recovery_system_alert(normalized.alert_name),
         },
     )
     INCIDENTS_CREATED.labels(
@@ -324,12 +339,13 @@ def _process_resolved(
     batch: AlertmanagerWebhook,
     alert: AlertmanagerAlert,
     normalized: NormalizedAlert,
-    settings: Settings,
 ) -> dict[str, object]:
     service = db.scalar(
         select(ServiceRecord).where(ServiceRecord.name == normalized.service_name)
     )
     if service is None:
+        return {"action": "no_op", "incident_id": None}
+    if _latest_correlated_event_status(db, normalized, service.id) == AlertStatus.resolved:
         return {"action": "no_op", "incident_id": None}
     incident = _active_incident(db, normalized, service.id)
     if incident is None:
@@ -338,9 +354,7 @@ def _process_resolved(
     now = datetime.now(UTC)
     incident.last_alert_at = now
     _add_alert_event(db, incident, batch, alert, normalized, now)
-    apply_alert_resolution(
-        db, incident, auto_resolve=settings.incident_auto_resolve_enabled
-    )
+    apply_alert_resolution(db, incident)
     db.flush()
     logger.info(
         "Resolved alert applied to incident",

@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from unittest.mock import patch
 from uuid import UUID
 
@@ -5,7 +6,7 @@ from fastapi.testclient import TestClient
 from prometheus_client import CONTENT_TYPE_LATEST
 
 from app.main import create_app
-from app.observability.metrics import REGISTRY
+from app.observability.metrics import REGISTRY, refresh_persistence_metrics
 
 
 def metric_value(name: str, labels: dict[str, str]) -> float:
@@ -55,3 +56,39 @@ def test_repeated_application_creation_has_no_duplicate_registry_errors() -> Non
     second = create_app()
     assert first is not second
     assert list(REGISTRY.collect())
+
+
+def test_recovery_meta_incident_is_excluded_from_active_critical_gauge(
+    client: TestClient,
+    webhook_headers: dict[str, str],
+    payload_factory: Callable[..., dict],
+) -> None:
+    client.post(
+        "/api/v1/alerts/alertmanager",
+        json=payload_factory(
+            alert_name="CriticalIncidentNotRecovered",
+            fingerprint="meta-metric-excluded",
+            severity="critical",
+            service="booking-service",
+        ),
+        headers=webhook_headers,
+    )
+    refresh_persistence_metrics()
+    assert metric_value(
+        "cloudops_incident_active_incidents", {"severity": "critical"}
+    ) == 0
+
+    client.post(
+        "/api/v1/alerts/alertmanager",
+        json=payload_factory(
+            alert_name="BookingServiceDown",
+            fingerprint="booking-metric-included",
+            severity="critical",
+            service="booking-service",
+        ),
+        headers=webhook_headers,
+    )
+    refresh_persistence_metrics()
+    assert metric_value(
+        "cloudops_incident_active_incidents", {"severity": "critical"}
+    ) == 1

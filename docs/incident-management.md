@@ -12,15 +12,15 @@ Incidents use integer database keys and human-readable numbers in the form `INC-
 
 ## Correlation and deduplication
 
-Firing alerts correlate on all three values:
+Firing alerts correlate on all five values:
 
 - alert fingerprint
+- alert name
 - service
 - environment
+- source
 
-An active matching incident whose `last_alert_at` falls within `INCIDENT_DEDUP_WINDOW_SECONDS` receives a new alert event, an incremented occurrence count, an updated last-alert timestamp, and an audit record. Alerts outside the window create a new incident even if an older matching incident remains active. Alert name alone is never a correlation key.
-
-Resolved alerts update the newest matching active incident. With `INCIDENT_AUTO_RESOLVE_ENABLED=true`, the incident becomes resolved; otherwise it becomes recovered and requires explicit resolution. Repeated resolved events are no-ops once no matching active incident remains.
+An exact matching incident in `open`, `acknowledged`, `investigating`, `mitigation_in_progress`, or `escalated` receives a new alert event, an incremented occurrence count, refreshed bounded metadata, an updated last-alert timestamp, and an audit record regardless of elapsed time. The earliest active creation time and ID select the canonical incident when historical duplicates exist. Resolved alerts close that canonical active incident with an explicit Alertmanager resolution summary. Repeated resolved deliveries are idempotent and never create incidents or cascade through historical duplicates. A later firing event creates a new incident once the prior lifecycle is `recovered` or `resolved`.
 
 ## Development access boundary
 
