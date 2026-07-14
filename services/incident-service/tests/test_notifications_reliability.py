@@ -11,7 +11,6 @@ from app.models.entities import Incident, Notification
 from app.models.enums import NotificationDeliveryStatus
 from app.notifications.service import emit_notifications
 from app.observability.metrics import RECOVERY_ELIGIBILITY
-from app.orchestration.state import utc_now
 from app.reliability.service import update_reliability_measurement
 
 

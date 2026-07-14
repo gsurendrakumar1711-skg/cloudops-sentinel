@@ -1,6 +1,7 @@
 import os
+from collections.abc import Generator
 from types import SimpleNamespace
-from typing import Any, Generator
+from typing import Any
 
 os.environ["RECOVERY_AGENT_TOKEN"] = "test-recovery-token"
 os.environ["LOG_LEVEL"] = "WARNING"

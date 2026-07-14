@@ -1,0 +1,334 @@
+name: CloudOps Sentinel CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  POSTGRES_DB: cloudops_sentinel_ci
+  POSTGRES_USER: cloudops_ci
+  POSTGRES_PASSWORD: ci-placeholder-not-a-secret
+  ALERT_WEBHOOK_TOKEN: ci-placeholder-not-a-secret
+  RECOVERY_AGENT_TOKEN: ci-placeholder-not-a-secret
+  GRAFANA_ADMIN_PASSWORD: ci-placeholder-not-a-secret
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  repository-validation:
+    name: Repository validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository history
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          fetch-depth: 0
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-ci.txt
+      - name: Install validation tools
+        run: python -m pip install --requirement requirements-ci.txt
+      - name: Validate repository
+        run: python scripts/validate_repository.py
+
+  booking-service-tests:
+    name: Booking service tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            requirements-ci.txt
+            services/booking-service/requirements*
+      - name: Install booking test dependencies
+        run: >-
+          python -m pip install
+          --requirement requirements-ci.txt
+          --requirement services/booking-service/requirements-test.lock
+      - name: Run booking tests with JUnit and coverage
+        run: |
+          mkdir -p artifacts
+          cd services/booking-service
+          python -m pytest --junitxml=../../artifacts/booking-junit.xml --cov=app --cov-report=term-missing --cov-report=xml:../../artifacts/booking-coverage.xml
+      - name: Upload booking evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: booking-test-evidence
+          path: artifacts/
+          if-no-files-found: error
+
+  incident-service-tests:
+    name: Incident service tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            requirements-ci.txt
+            services/incident-service/requirements*
+      - name: Install incident test dependencies
+        run: >-
+          python -m pip install
+          --requirement requirements-ci.txt
+          --requirement services/incident-service/requirements-test.lock
+      - name: Run incident tests with JUnit and coverage
+        run: |
+          mkdir -p artifacts
+          cd services/incident-service
+          python -m pytest --junitxml=../../artifacts/incident-junit.xml --cov=app --cov-report=term-missing --cov-report=xml:../../artifacts/incident-coverage.xml
+      - name: Upload incident evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: incident-test-evidence
+          path: artifacts/
+          if-no-files-found: error
+
+  recovery-agent-tests:
+    name: Recovery agent tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            requirements-ci.txt
+            services/recovery-agent/requirements*
+      - name: Install recovery-agent test dependencies
+        run: >-
+          python -m pip install
+          --requirement requirements-ci.txt
+          --requirement services/recovery-agent/requirements-test.lock
+      - name: Run recovery-agent tests with JUnit and coverage
+        run: |
+          mkdir -p artifacts
+          cd services/recovery-agent
+          python -m pytest --junitxml=../../artifacts/recovery-agent-junit.xml --cov=app --cov-report=term-missing --cov-report=xml:../../artifacts/recovery-agent-coverage.xml
+      - name: Upload recovery-agent evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: recovery-agent-test-evidence
+          path: artifacts/
+          if-no-files-found: error
+
+  compose-validation:
+    name: Compose validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Validate effective Compose model
+        run: docker compose config --quiet
+      - name: Confirm seven services
+        run: test "$(docker compose config --services | wc -l)" -eq 7
+
+  observability-validation:
+    name: Observability validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-ci.txt
+      - name: Install validation tools
+        run: python -m pip install --requirement requirements-ci.txt
+      - name: Validate repository observability assets
+        run: python scripts/validate_observability.py
+      - name: Validate Prometheus configuration
+        run: >-
+          docker run --rm --entrypoint promtool
+          -v "$PWD/observability/prometheus:/etc/prometheus:ro"
+          prom/prometheus:v3.11.3@sha256:e4254400b85610324913f0dc4acf92603d9984e7519414c5a12811aa6146acc3
+          check config /etc/prometheus/prometheus.yml
+      - name: Validate Prometheus rules and PromQL
+        run: >-
+          docker run --rm --entrypoint promtool
+          -v "$PWD/observability/prometheus:/etc/prometheus:ro"
+          prom/prometheus:v3.11.3@sha256:e4254400b85610324913f0dc4acf92603d9984e7519414c5a12811aa6146acc3
+          check rules /etc/prometheus/rules/booking-service.yml
+      - name: Validate Alertmanager configuration
+        run: >-
+          docker compose run --rm --no-deps --entrypoint sh alertmanager -c
+          'umask 077; printf "%s" "$ALERT_WEBHOOK_TOKEN" > /tmp/alert_webhook_token;
+          /bin/amtool check-config /etc/alertmanager/alertmanager.yml'
+
+  security-static-analysis:
+    name: Ruff and Bandit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-ci.txt
+      - name: Install quality tools
+        run: python -m pip install --requirement requirements-ci.txt
+      - name: Ruff lint
+        run: python -m ruff check .
+      - name: Ruff format check for Sprint 6 scripts
+        run: python -m ruff format --check scripts
+      - name: Bandit medium and high severity scan
+        run: >-
+          python -m bandit -c pyproject.toml -r services scripts
+          -x services/booking-service/tests,services/incident-service/tests,services/recovery-agent/tests,services/booking-service/alembic/versions,services/incident-service/alembic/versions
+          -ll
+
+  secret-scan:
+    name: Gitleaks history scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          fetch-depth: 0
+      - name: Scan repository history with redacted output
+        run: >-
+          docker run --rm
+          -v "$PWD:/repo"
+          ghcr.io/gitleaks/gitleaks:v8.28.0@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854
+          git --redact --no-banner --exit-code=1 /repo
+
+  dependency-scan:
+    name: Python dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            requirements-ci.txt
+            services/*/requirements.txt
+      - name: Install pip-audit
+        run: python -m pip install --requirement requirements-ci.txt
+      - name: Audit every service runtime dependency file
+        run: python scripts/audit_dependencies.py --output-dir artifacts/dependency-audit
+      - name: Upload dependency reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dependency-audit-evidence
+          path: artifacts/dependency-audit/
+          if-no-files-found: warn
+
+  container-scan:
+    name: Trivy image scan (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: booking-service
+            context: services/booking-service
+          - service: incident-service
+            context: services/incident-service
+          - service: recovery-agent
+            context: services/recovery-agent
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: Build local runtime image
+        run: docker build --target runtime --tag "cloudops-sentinel/${{ matrix.service }}:ci" "${{ matrix.context }}"
+      - name: Export image without sharing the Docker socket
+        run: docker save "cloudops-sentinel/${{ matrix.service }}:ci" --output "/tmp/${{ matrix.service }}.tar"
+      - name: Produce SARIF evidence
+        run: |
+          mkdir -p artifacts/container-scan artifacts/trivy-cache
+          docker run --rm \
+            -v "/tmp:/scan:ro" \
+            -v "$PWD/artifacts/container-scan:/reports" \
+            -v "$PWD/artifacts/trivy-cache:/root/.cache/trivy" \
+            aquasec/trivy:0.72.0@sha256:cffe3f5161a47a6823fbd23d985795b3ed72a4c806da4c4df16266c02accdd6f image \
+            --input "/scan/${{ matrix.service }}.tar" \
+            --scanners vuln --pkg-types os,library \
+            --severity HIGH,CRITICAL --exit-code 0 \
+            --skip-version-check --format sarif \
+            --output "/reports/${{ matrix.service }}.sarif"
+      - name: Enforce high and critical vulnerability gate
+        run: >-
+          docker run --rm
+          -v "/tmp:/scan:ro"
+          -v "$PWD/artifacts/trivy-cache:/root/.cache/trivy"
+          aquasec/trivy:0.72.0@sha256:cffe3f5161a47a6823fbd23d985795b3ed72a4c806da4c4df16266c02accdd6f image
+          --input "/scan/${{ matrix.service }}.tar"
+          --scanners vuln --pkg-types os,library
+          --severity HIGH,CRITICAL --exit-code 1 --skip-db-update --skip-version-check
+          --format table
+      - name: Upload container scan evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: trivy-${{ matrix.service }}
+          path: artifacts/container-scan/
+          if-no-files-found: warn
+
+  final-ci-summary:
+    name: Final CI summary
+    runs-on: ubuntu-latest
+    if: always()
+    needs:
+      - repository-validation
+      - booking-service-tests
+      - incident-service-tests
+      - recovery-agent-tests
+      - compose-validation
+      - observability-validation
+      - security-static-analysis
+      - secret-scan
+      - dependency-scan
+      - container-scan
+    steps:
+      - name: Write and enforce summary
+        run: |
+          {
+            echo "## CloudOps Sentinel CI"
+            echo "| Job | Result |"
+            echo "| --- | --- |"
+            echo "| Repository validation | ${{ needs.repository-validation.result }} |"
+            echo "| Booking tests | ${{ needs.booking-service-tests.result }} |"
+            echo "| Incident tests | ${{ needs.incident-service-tests.result }} |"
+            echo "| Recovery-agent tests | ${{ needs.recovery-agent-tests.result }} |"
+            echo "| Compose validation | ${{ needs.compose-validation.result }} |"
+            echo "| Observability validation | ${{ needs.observability-validation.result }} |"
+            echo "| Static analysis | ${{ needs.security-static-analysis.result }} |"
+            echo "| Secret scan | ${{ needs.secret-scan.result }} |"
+            echo "| Dependency scan | ${{ needs.dependency-scan.result }} |"
+            echo "| Container scan | ${{ needs.container-scan.result }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          test "${{ needs.repository-validation.result }}" = success
+          test "${{ needs.booking-service-tests.result }}" = success
+          test "${{ needs.incident-service-tests.result }}" = success
+          test "${{ needs.recovery-agent-tests.result }}" = success
+          test "${{ needs.compose-validation.result }}" = success
+          test "${{ needs.observability-validation.result }}" = success
+          test "${{ needs.security-static-analysis.result }}" = success
+          test "${{ needs.secret-scan.result }}" = success
+          test "${{ needs.dependency-scan.result }}" = success
+          test "${{ needs.container-scan.result }}" = success

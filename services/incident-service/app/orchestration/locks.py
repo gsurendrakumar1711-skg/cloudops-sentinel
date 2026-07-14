@@ -3,7 +3,6 @@ from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session
 
-from app.models.entities import ServiceRecoveryState
 from app.observability.metrics import RECOVERY_LOCK_EVENTS
 from app.orchestration.state import as_utc, get_service_state, utc_now
 
@@ -59,4 +58,3 @@ def release_recovery_lock(
     RECOVERY_LOCK_EVENTS.labels(result="released").inc()
     db.flush()
     return True
-

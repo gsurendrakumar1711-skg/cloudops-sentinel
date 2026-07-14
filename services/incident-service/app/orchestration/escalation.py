@@ -1,3 +1,4 @@
+from contextlib import suppress
 from datetime import datetime
 
 from sqlalchemy.orm import Session
@@ -55,7 +56,7 @@ def escalate_orchestration(
         IncidentStatus.resolved,
         IncidentStatus.suppressed,
     }:
-        try:
+        with suppress(InvalidTransitionError):
             transition_incident(
                 db,
                 incident,
@@ -64,8 +65,6 @@ def escalate_orchestration(
                 actor_type=ActorType.system,
                 details={"recovery_escalation_reason": reason},
             )
-        except InvalidTransitionError:
-            pass
     record_audit(
         db,
         incident=incident,
@@ -97,4 +96,3 @@ def escalate_orchestration(
     )
     db.flush()
     return orchestration
-

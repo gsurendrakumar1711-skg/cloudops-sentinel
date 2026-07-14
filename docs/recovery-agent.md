@@ -13,6 +13,8 @@ The recovery-agent isolates the smallest necessary local container-control capab
 
 Only recovery-agent mounts `/var/run/docker.sock`. It runs without Compose `privileged`, uses `no-new-privileges`, a read-only root filesystem, and a temporary `/tmp`. Root inside this dedicated container is currently required to access the local socket; this is a material local-development trust boundary.
 
+The Docker client uses the explicitly configured compatible API version (`RECOVERY_AGENT_DOCKER_API_VERSION`, default `1.41`) so application import does not negotiate with or require a daemon. Readiness and fixed diagnostic/action operations are the points that actually exercise the socket. Unit tests inject a fake client and run without a socket.
+
 The code locates a target only through both labels:
 
 ```text

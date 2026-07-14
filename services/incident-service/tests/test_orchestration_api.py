@@ -8,9 +8,7 @@ from sqlalchemy import select
 from app.db.session import SessionLocal
 from app.models.entities import (
     DiagnosticRun,
-    Incident,
     RecoveryOrchestration,
-    ReliabilityMeasurement,
     ServiceRecoveryState,
 )
 from app.models.enums import (
@@ -335,4 +333,3 @@ def test_orchestration_api_404_pagination_and_idempotency(
         f"/api/v1/incidents/{incident_id}/orchestrate", json={"actor": "list-sre"}
     ).status_code == 409
     assert client.get(f"/api/v1/recovery-orchestrations/{created.json()['id']}").status_code == 200
-
