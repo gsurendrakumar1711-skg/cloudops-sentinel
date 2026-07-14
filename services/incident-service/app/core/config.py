@@ -13,8 +13,6 @@ class Settings(BaseSettings):
     incident_environment: str = "development"
     incident_database_url: str
     alert_webhook_token: SecretStr
-    incident_dedup_window_seconds: int = 300
-    incident_auto_resolve_enabled: bool = True
     incident_default_severity: Literal["critical", "high", "warning", "low", "info"] = (
         "warning"
     )

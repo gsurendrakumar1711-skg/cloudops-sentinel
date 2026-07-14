@@ -3,6 +3,8 @@ from typing import Final
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
 from sqlalchemy.exc import IntegrityError, OperationalError, TimeoutError
 
+from app.policies.alerts import RECOVERY_SYSTEM_ALERT_NAMES
+
 REGISTRY: Final = CollectorRegistry(auto_describe=True)
 
 ALERTS_RECEIVED = Counter(
@@ -254,6 +256,7 @@ def refresh_persistence_metrics() -> None:
                     Incident.status.in_(active),
                     Incident.severity == severity,
                     ServiceRecord.name == "booking-service",
+                    Incident.alert_name.notin_(RECOVERY_SYSTEM_ALERT_NAMES),
                 )
             ) or 0
             ACTIVE_INCIDENTS.labels(severity=severity.value).set(count)

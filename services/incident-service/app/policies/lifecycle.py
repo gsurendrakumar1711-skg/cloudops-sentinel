@@ -14,7 +14,7 @@ ALLOWED_TRANSITIONS: dict[IncidentStatus, frozenset[IncidentStatus]] = {
         {IncidentStatus.recovered, IncidentStatus.escalated}
     ),
     IncidentStatus.recovered: frozenset({IncidentStatus.resolved}),
-    IncidentStatus.escalated: frozenset(),
+    IncidentStatus.escalated: frozenset({IncidentStatus.resolved}),
     IncidentStatus.resolved: frozenset(),
     IncidentStatus.suppressed: frozenset(),
 }

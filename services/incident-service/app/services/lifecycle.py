@@ -11,6 +11,7 @@ from app.policies.lifecycle import alert_resolution_is_allowed, transition_is_al
 from app.services.audit import record_audit
 
 logger = logging.getLogger(__name__)
+ALERTMANAGER_RESOLUTION_SUMMARY = "Alertmanager reported this alert as resolved."
 
 
 class InvalidTransitionError(Exception):
@@ -60,17 +61,19 @@ def transition_incident(
     return incident
 
 
-def apply_alert_resolution(
-    db: Session, incident: Incident, *, auto_resolve: bool
-) -> Incident:
+def apply_alert_resolution(db: Session, incident: Incident) -> Incident:
     previous = incident.status
     if not alert_resolution_is_allowed(previous):
         return incident
-    target = IncidentStatus.resolved if auto_resolve else IncidentStatus.recovered
+    target = IncidentStatus.resolved
     if previous == target:
         return incident
 
-    _apply_transition(incident, target)
+    _apply_transition(
+        incident,
+        target,
+        resolution_summary=ALERTMANAGER_RESOLUTION_SUMMARY,
+    )
     record_audit(
         db,
         incident=incident,
@@ -81,7 +84,10 @@ def apply_alert_resolution(
         resource_id=str(incident.id),
         previous_state=previous.value,
         new_state=target.value,
-        details={"auto_resolve": auto_resolve},
+        details={
+            "alert_status": "resolved",
+            "resolution_summary": ALERTMANAGER_RESOLUTION_SUMMARY,
+        },
     )
     STATE_TRANSITIONS.labels(from_state=previous.value, to_state=target.value).inc()
     return incident

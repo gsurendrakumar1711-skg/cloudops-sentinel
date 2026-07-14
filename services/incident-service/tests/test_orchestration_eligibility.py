@@ -207,3 +207,34 @@ def test_automatic_flags_and_non_allowlisted_alert_block() -> None:
     )
     assert "ALERT_NOT_ALLOWLISTED" in blocked.blocking_conditions
 
+
+@pytest.mark.parametrize(
+    "alert_name",
+    (
+        "CriticalIncidentNotRecovered",
+        "IncidentServiceHighRecoveryFailureRate",
+        "RecoveryAgentUnavailable",
+        "RecoveryCircuitOpen",
+        "RecoveryOrchestrationFailure",
+        "RecoveryRetriesExhausted",
+    ),
+)
+def test_recovery_system_alerts_are_blocked_even_for_manual_orchestration(
+    alert_name: str,
+) -> None:
+    incident, diagnostic, policy, state, orchestration = eligible_objects()
+    incident.alert_name = alert_name
+    result = evaluate_eligibility(
+        incident=incident,
+        diagnostic_run=diagnostic,
+        policy=policy,
+        service_state=state,
+        settings=Settings(
+            auto_recovery_enabled=True,
+            booking_service_auto_recovery_enabled=True,
+        ),
+        trigger_type=OrchestrationTriggerType.manual,
+        orchestration=orchestration,
+    )
+    assert result.eligible is False
+    assert "SYSTEM_ALERT_RECOVERY_BLOCKED" in result.blocking_conditions

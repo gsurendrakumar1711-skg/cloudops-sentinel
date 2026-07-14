@@ -91,7 +91,7 @@ sequenceDiagram
 
     P->>A: Firing alert with controlled labels
     A->>I: Authenticated webhook batch
-    I->>DB: Persist or deduplicate incident and audit event
+    I->>DB: Persist or active-lifecycle deduplicate incident and audit event
     I-->>A: HTTP 202 after durable persistence
     I->>I: Run bounded L1 evidence checks
     I->>R: Fixed booking diagnostic request
@@ -130,12 +130,15 @@ stateDiagram-v2
     Acknowledged --> Escalated
     Investigating --> Escalated
     MitigationInProgress --> Escalated
+    Escalated --> Resolved: operator or resolved alert
     Open --> Suppressed
     Resolved --> [*]
     Suppressed --> [*]
 ```
 
-Alertmanager resolution can resolve an active incident when the configured local auto-resolution policy is enabled. Recovery orchestration never resolves directly: verified recovery stops at `recovered`, preserving an explicit human resolution boundary.
+Firing correlation is exact on fingerprint, alert name, service, environment, and source for the complete active lifecycle, independent of Alertmanager's repeat interval. The earliest active match is canonical if historical duplicates exist. A resolved Alertmanager delivery closes only that canonical match, records explicit resolution evidence, and is idempotent; it never creates an incident or rewrites duplicate history. Recovery orchestration never resolves directly: verified recovery stops at `recovered`, preserving an explicit human resolution boundary. An escalated incident can be resolved only by a valid Alertmanager resolution or the bounded operator resolve API.
+
+Recovery-system alerts are persisted and auditable but are categorically ineligible for booking diagnostics or restart. The active critical booking-incident gauge excludes those alert names, preventing `CriticalIncidentNotRecovered` from counting its own incident and recursively sustaining itself.
 
 ### 5. Recovery state machine
 

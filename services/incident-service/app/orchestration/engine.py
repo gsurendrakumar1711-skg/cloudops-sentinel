@@ -48,6 +48,7 @@ from app.orchestration.locks import acquire_recovery_lock, release_recovery_lock
 from app.orchestration.maintenance import refresh_maintenance
 from app.orchestration.retries import retry_is_due, schedule_retry
 from app.orchestration.state import get_service_state, lock_key, utc_now
+from app.policies.alerts import is_recovery_system_alert
 from app.recovery.agent_client import (
     RecoveryAgentUnavailable,
     get_booking_container_evidence,
@@ -750,6 +751,8 @@ def process_automatic_incident(incident_id: int, settings: Settings) -> None:
                 },
             )
             db.commit()
+        if is_recovery_system_alert(incident.alert_name):
+            return
         if not (
             settings.auto_recovery_enabled
             and settings.booking_service_auto_recovery_enabled

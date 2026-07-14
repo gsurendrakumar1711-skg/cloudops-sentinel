@@ -16,6 +16,7 @@ from app.api.serializers import (
     recovery_attempt_dict,
     recovery_orchestration_dict,
 )
+from app.core.request_context import get_request_id
 from app.db.session import get_db
 from app.models.entities import Incident, IncidentComment, ServiceRecord
 from app.models.enums import ActorType, IncidentSeverity, IncidentStatus
@@ -220,6 +221,10 @@ def resolve(incident_id: int, payload: ResolveRequest, db: DatabaseSession) -> d
         incident_id,
         IncidentStatus.resolved,
         payload.actor,
+        details={
+            "request_id": get_request_id(),
+            "resolution_summary": payload.resolution_summary,
+        },
         resolution_summary=payload.resolution_summary,
     )
 

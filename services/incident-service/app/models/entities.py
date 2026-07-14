@@ -94,6 +94,16 @@ class Incident(Base):
             "status",
             "last_alert_at",
         ),
+        Index(
+            "ix_incidents_active_alert_correlation",
+            "alert_fingerprint",
+            "alert_name",
+            "service_id",
+            "environment",
+            "source",
+            "status",
+            "created_at",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

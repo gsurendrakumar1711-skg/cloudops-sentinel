@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ActorNoteRequest(BaseModel):
@@ -9,6 +9,8 @@ class ActorNoteRequest(BaseModel):
 
 
 class ResolveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
     actor: str = Field(min_length=1, max_length=100)
     resolution_summary: str = Field(min_length=3, max_length=1000)
 
