@@ -1,252 +1,322 @@
 # CloudOps Sentinel
 
-CloudOps Sentinel is a travel-domain SRE platform for monitoring, incident triage, deterministic diagnostics, and controlled local recovery. Sprint 5 adds persistent orchestration, bounded retries, cooldown, a service lock, circuit breaker, maintenance mode, escalation, notifications, and reliability measurements around the one allowlisted booking restart.
+**Travel-domain monitoring, incident diagnostics, recovery orchestration, and reliability evidence in one reproducible local platform.**
 
-## Sprint 5 architecture
+CloudOps Sentinel surrounds a FastAPI booking workload with the reliability loop an SRE team needs: health and telemetry, Prometheus alerting, authenticated incident ingestion, durable correlation and audit history, deterministic diagnostics, policy-gated recovery, verification, and measurable outcomes. The platform runs as seven Docker Compose services and is deliberately bounded for a developer workstation.
 
-```text
-booking-service -> PostgreSQL
-       |
-       v
-   Prometheus -> Alertmanager -> incident-service -> incident_management schema
-       |                              |       |
-       v                              |       +-> diagnostic checks/classifier/policies
-    Grafana                           |
-                                      +-> orchestration state -> PostgreSQL
-                                      |        |
-                                      |        +-> lock/retry/cooldown/circuit
-                                      |        +-> notifications/reliability
-                                      +-> recovery-agent -> Docker Engine
-                                              |
-                                              +-> booking-service only
+> This is a portfolio-quality local SRE system, not a production-ready control plane. It does not claim production TLS, RBAC, managed secrets, HA, cloud deployment, or unrestricted remediation.
+
+## Why this project exists
+
+A travel booking outage is time-sensitive, but “restart it” is not a safe diagnosis. A database failure, legitimate traffic spike, or repeated application defect can be made worse by blind remediation. CloudOps Sentinel demonstrates a safer pattern:
+
+1. detect a symptom;
+2. persist and correlate the incident;
+3. gather bounded evidence;
+4. classify a probable cause deterministically;
+5. select an allowlisted policy;
+6. enforce approval, idempotency, lock, cooldown, retry, circuit, and maintenance boundaries;
+7. verify recovery before changing incident state;
+8. retain audit, notification, and reliability evidence.
+
+## Key capabilities
+
+- Booking create/list APIs with PostgreSQL and forward Alembic migrations
+- Liveness, dependency-aware readiness, structured JSON logs, and request correlation IDs
+- Controlled Prometheus metrics, 11 alert rules, authenticated Alertmanager delivery, and two Grafana dashboards
+- Incident creation, fingerprint/service/environment deduplication, lifecycle, comments, statistics, and audit timeline
+- Deterministic L1 application/database/network/container/business/configuration evidence
+- Deterministic L2 probable-cause classification with confidence and safe recommendations
+- Fixed recovery policy catalogue and a separate internal recovery-agent boundary
+- Explicit manual approval and narrowly eligible automatic recovery
+- Durable idempotency, PostgreSQL lock TTL, cooldown, bounded retries, closed/open/half-open circuit breaker, and maintenance mode
+- Mandatory post-recovery checks, escalation, persisted notifications, and MTTD/MTTA/MTTR/recovery measurements
+- 165 service tests plus repository, observability, smoke, and full verification scripts
+- GitHub Actions gates for tests, Compose, Ruff, Bandit, Gitleaks, pip-audit, Trivy, and final status aggregation
+
+## Architecture
+
+```mermaid
+flowchart LR
+    client["Travel client"] --> booking["booking-service"]
+    booking --> postgres[("PostgreSQL")]
+    prometheus["Prometheus"] --> booking
+    prometheus --> incident["incident-service"]
+    prometheus --> agent["recovery-agent"]
+    prometheus --> alertmanager["Alertmanager"]
+    alertmanager -->|"Authenticated webhook"| incident
+    incident --> postgres
+    incident -->|"Fixed internal API"| agent
+    agent -->|"One label-filtered restart"| docker["Docker Engine"]
+    grafana["Grafana"] --> prometheus
+    operator["SRE / operator"] --> incident
+    operator --> grafana
 ```
 
-The platform has seven Compose services:
+See [docs/architecture.md](docs/architecture.md) for six GitHub Mermaid diagrams covering system context, containers, alert-to-recovery sequence, incident lifecycle, recovery state machine, and CI.
 
-| Service | Local endpoint | Purpose |
+## Technology stack
+
+| Layer | Technology |
+| --- | --- |
+| APIs | Python 3.12, FastAPI, Pydantic |
+| Persistence | PostgreSQL 16, SQLAlchemy 2, Alembic |
+| Monitoring | Prometheus 3, Alertmanager, prometheus-client |
+| Visualization | Grafana 13 with provisioned dashboards/data source |
+| Runtime | Docker Engine and Docker Compose v2 |
+| Tests | pytest, HTTPX TestClient, SQLite isolation, pytest-cov in CI |
+| Quality/security | Ruff, Bandit, Gitleaks, pip-audit, Trivy |
+| Delivery | GitHub Actions on hosted runners |
+
+## Services and URLs
+
+| Service | Local URL | Role |
 | --- | --- | --- |
-| booking-service | `127.0.0.1:8000` | Booking workload, health, metrics, controlled simulation |
-| incident-service | `127.0.0.1:8100` | Alert ingestion, incident lifecycle, diagnostics, policy and recovery APIs |
-| Prometheus | `127.0.0.1:9090` | Scrapes booking, incident, and recovery-agent metrics and evaluates rules |
-| Alertmanager | `127.0.0.1:9093` | Groups and routes firing/resolved alerts |
-| Grafana | `127.0.0.1:3000` | Provisioned booking and incident-recovery dashboards |
-| PostgreSQL | Internal only | Booking public schema and isolated incident schema |
-| recovery-agent | Internal only | Bounded container evidence and one booking restart action |
+| booking-service | `http://127.0.0.1:8000` | Booking API, health, metrics, bounded simulation |
+| incident-service | `http://127.0.0.1:8100` | Alerts, incidents, diagnostics, policy, recovery, reliability |
+| Prometheus | `http://127.0.0.1:9090` | Scraping, PromQL, alert evaluation |
+| Alertmanager | `http://127.0.0.1:9093` | Alert grouping/routing |
+| Grafana | `http://127.0.0.1:3000` | Booking and incident/recovery dashboards |
+| PostgreSQL | Internal only | Booking public schema and `incident_management` schema |
+| recovery-agent | Internal only | Fixed booking evidence/restart API |
 
-See [architecture](docs/architecture.md) for trust boundaries and data flow.
+Useful pages:
 
-## Recovery orchestration and safety controls
+- Booking Swagger: `http://localhost:8000/docs`
+- Incident Swagger: `http://localhost:8100/docs`
+- Prometheus targets: `http://localhost:9090/targets`
+- Prometheus rules: `http://localhost:9090/rules`
+- Booking dashboard: `http://localhost:3000/d/cloudops-booking-overview`
+- Recovery dashboard: `http://localhost:3000/d/cloudops-incident-recovery`
 
-Only a critical `BookingServiceDown` with high-confidence `booking_service_unavailable` evidence, an enabled low-risk restart policy, both automatic flags, a ready agent, and every persisted safety check can recover automatically. Database, CPU/load, latency, error-rate, readiness, recovery-system, unknown, medium/high-risk, maintenance, open-circuit, cooldown, lock, and exhausted-retry cases do not restart.
+## Safety design
 
-The PostgreSQL `service_recovery_state` row serializes recovery for `booking-service + environment`. A bounded TTL prevents stale ownership. Every actual restart starts cooldown. Failed verification schedules at most three persisted retries with bounded backoff; an explicit endpoint processes one due retry without an in-process loop. Three consecutive failures open the circuit; reset time permits one half-open test. Maintenance blocks both automatic orchestration and the legacy manual restart.
+Recovery is intentionally not generic. Only recovery-agent mounts the Docker socket. It has no published port, is not privileged, drops all capabilities, uses `no-new-privileges` and a read-only filesystem, authenticates protected requests, and identifies exactly one booking container using fixed Compose labels. It exposes no request parameter for a target, command, executable, signal, image, volume, or network.
 
-Success requires the fixed verification profile and moves an incident to `recovered`, never `resolved`. Retry exhaustion, circuit opening, unavailable agent, repeated/database failure, critical undetermined evidence, maintenance blocking, and stuck orchestration escalate. See [orchestration](docs/recovery-orchestration.md), [automatic recovery](docs/automatic-recovery.md), [retry policy](docs/retry-policy.md), [circuit breaker](docs/circuit-breaker.md), and [maintenance mode](docs/maintenance-mode.md).
+Booking-service and incident-service run as a non-root user in read-only, capability-free containers. Runtime images omit test dependencies/sources. Published interfaces bind only to loopback. PostgreSQL and recovery-agent remain private. Logs and PIDs are bounded.
 
-## Setup and safe operation
+Policy recommendation cannot execute. Database dependency, high CPU/load, latency, error-rate, repeated application failure, undetermined evidence, medium/high risk, disabled policy, maintenance, open circuit, cooldown, lock contention, exhausted retry, or unavailable agent cannot restart booking-service. Successful recovery requires container, liveness, readiness, metrics, and read-only booking checks and moves an incident to `recovered`, never directly to `resolved`.
 
-Requirements are Docker Engine with Compose v2 and optionally GNU Make.
+## Quick start
 
-```bash
-cp .env.example .env
-# Replace development-only passwords, ALERT_WEBHOOK_TOKEN, and RECOVERY_AGENT_TOKEN.
+Requirements: Docker Desktop/Engine with Compose v2. GNU Make is optional. Python 3.12 is needed for host-side validators; install the pinned quality tools into a local virtual environment.
+
+PowerShell:
+
+```powershell
+Set-Location D:\cloudops-sentinel
+Copy-Item .env.example .env
+# Replace every placeholder in .env. Never commit or print it.
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --requirement requirements-ci.txt
 docker compose config --quiet
 docker compose build
 docker compose up -d
 docker compose ps
 ```
 
-Do not commit `.env`. Normal shutdown preserves every named volume:
+Bash equivalent:
+
+```bash
+cp .env.example .env
+python3.12 -m venv .venv
+.venv/bin/python -m pip install --requirement requirements-ci.txt
+docker compose config --quiet
+docker compose build
+docker compose up -d
+docker compose ps
+```
+
+Safe shutdown preserves bookings, incidents, and observability data:
 
 ```bash
 docker compose down
 ```
 
-Never use `docker compose down -v` in normal operation. Do not prune/remove volumes, containers, systems, or images as part of diagnostics. `make clean` remains explicitly guarded and is not called by any normal target.
+Never use `docker compose down -v` for normal operation or verification. Never prune/remove Docker volumes or use destructive Git cleanup to reset this project.
 
-## Incident and diagnostic flow
+## Reproducible validation
 
-Alertmanager sends an authenticated Bearer webhook over the internal network. The service validates and sanitizes it, classifies severity/category, deduplicates on fingerprint/service/environment within a bounded window, stores an alert event, and writes audit history.
+Use `.venv\Scripts\python.exe` as `PYTHON` on Windows if `python` does not contain the pinned CI tools.
 
-An operator then explicitly starts an `l1`, `l2`, or `combined` diagnostic run. The engine persists all check results and uses centralized rules to report a *probable cause* and confidence. It never uses AI and never claims a guaranteed root cause.
-
-L1 covers:
-
-- Booking liveness, readiness, metrics, and read-only booking-list access
-- Incident database `SELECT 1` and booking database-dependency signal
-- DNS and TCP checks for booking, PostgreSQL, Prometheus, and Alertmanager
-- Recovery-agent container/resource evidence with bounded redacted logs
-- Recent incident events/transitions and safe configuration-presence booleans
-- Bounded Prometheus request, 5xx, and traffic signals
-
-L2 rules classify booking unavailable, database dependency failure, application error pattern, resource pressure/load, legitimate high load, repeated application failure, or undetermined evidence. See [diagnostics](docs/diagnostics.md).
-
-## Recovery-policy design
-
-The seeded catalogue maps exact probable cause/category evidence to a fixed action:
-
-| Probable cause | Action | Safety decision |
-| --- | --- | --- |
-| `booking_service_unavailable` | `restart_booking_service` | One low-risk local restart; explicit approval required |
-| `database_dependency_failure` | `no_action` | Escalate the dependency; never restart booking blindly |
-| `legitimate_high_load` | `collect_evidence` | Recommend capacity investigation; no restart |
-| `resource_pressure_or_load` | `collect_evidence` | Investigate latency/resources; no restart |
-| `repeated_application_failure` | `escalate` | Preserve evidence; no repeated restart |
-
-Recommendation is read-only. Disabled and mismatched policies cannot execute. Non-restart actions create an auditable skipped attempt without contacting recovery-agent. See [recovery policies](docs/recovery-policies.md).
-
-## Recovery-agent security boundary
-
-Only the dedicated recovery-agent mounts the Docker socket. It has no published host port, is not privileged, uses `no-new-privileges` and a read-only root filesystem, and authenticates protected internal calls. It finds exactly one booking container using fixed Compose project/service labels.
-
-Its only protected operations are a fixed booking diagnostic and a fixed booking restart. There is no request target, command, executable, shell, exec, kill, delete, remove, prune, image, volume, network, or arbitrary restart API. Evidence excludes environment variables, mounts, labels, auth data, full inspect data, and unbounded logs. See [recovery-agent design](docs/recovery-agent.md).
-
-## Manual recovery and idempotency
-
-The operator reviews diagnostics and a recommendation before posting a recovery attempt. Approval is mandatory for restart. Incident-service durably stores the attempt and precheck before the one agent call. A globally unique bounded idempotency key prevents a duplicate execution; the agent also has a bounded local replay cache. There is no retry loop.
-
-After one configured startup grace interval, incident-service performs one post-recovery verification pass. It requires the container running, liveness, readiness, metrics, and read-only booking access. Success marks the attempt `succeeded` and moves an eligible incident to `recovered`, never directly to `resolved`. Failure marks the attempt `failed`, keeps the incident active, and recommends escalation. Synthetic booking creation is off by default.
-
-See [manual recovery](docs/manual-recovery.md) and [verification](docs/verification.md).
-
-## API catalogue
-
-| Method | Path | Purpose |
-| --- | --- | --- |
-| POST | `/api/v1/alerts/alertmanager` | Authenticated Alertmanager batch ingestion |
-| GET | `/api/v1/incidents` | Filtered, newest-first incidents |
-| GET | `/api/v1/incidents/{id}` | Incident plus evidence, audit, diagnostics, and attempts |
-| GET | `/api/v1/incidents/{id}/timeline` | Chronological alert/audit/comment/diagnostic/recovery timeline |
-| POST | `/api/v1/incidents/{id}/acknowledge` | Open to acknowledged |
-| POST | `/api/v1/incidents/{id}/investigate` | Acknowledged to investigating |
-| POST | `/api/v1/incidents/{id}/start-mitigation` | Investigating to mitigation |
-| POST | `/api/v1/incidents/{id}/mark-recovered` | Manual lifecycle transition |
-| POST | `/api/v1/incidents/{id}/resolve` | Recovered to resolved with summary |
-| POST | `/api/v1/incidents/{id}/escalate` | Escalate an eligible incident |
-| POST | `/api/v1/incidents/{id}/comments` | Add a bounded operator comment |
-| POST | `/api/v1/incidents/{id}/diagnostics` | Run and persist explicit diagnostics |
-| GET | `/api/v1/incidents/{id}/diagnostics` | List newest diagnostic runs |
-| GET | `/api/v1/incidents/{id}/diagnostics/{run_id}` | Full diagnostic report and checks |
-| GET | `/api/v1/diagnostic-checks/{check_id}` | One persisted check |
-| GET | `/api/v1/recovery-policies` | List fixed policies |
-| GET | `/api/v1/recovery-policies/recommend` | Read-only deterministic recommendation |
-| POST | `/api/v1/incidents/{id}/recovery-attempts` | Create one controlled manual attempt |
-| POST | `/api/v1/incidents/{id}/orchestrate` | Evaluate and run one explicit orchestration |
-| GET | `/api/v1/incidents/{id}/orchestrations` | Paginated orchestration history |
-| GET | `/api/v1/recovery-orchestrations/{id}` | Orchestration, eligibility, retry, and attempt detail |
-| POST | `/api/v1/recovery-orchestrations/{id}/process-retry` | Process one persisted due retry |
-| GET | `/api/v1/recovery-state/booking-service` | Circuit, cooldown, maintenance, and lock state |
-| POST | `/api/v1/recovery-state/booking-service/reset-circuit` | Audited development-only reset |
-| GET/POST | `/api/v1/recovery-state/booking-service/maintenance` | Read/change maintenance state |
-| GET | `/api/v1/reliability/summary` | Aggregate reliability measures and rates |
-| GET | `/api/v1/reliability/incidents/{id}` | Incident MTTD/MTTA/MTTR/recovery duration |
-| GET | `/api/v1/notifications` | Filtered, paginated durable notifications |
-| GET | `/api/v1/services[/{id}]` | Service catalogue |
-| GET | `/api/v1/audit-logs` | Filtered audit pagination |
-
-Interactive incident-service documentation is at `http://localhost:8100/docs`. Manual host-facing APIs are deliberately unauthenticated for this isolated local environment; production requires authentication/RBAC/TLS.
-
-## Data model
-
-Sprint 5 adds `recovery_orchestrations`, `service_recovery_state`, `notifications`, and `reliability_measurements`, plus an optional attempt-to-orchestration reference. Migration `20260713_0003` extends the incident-owned schema without altering booking data or earlier migrations.
-
-The incident-service owns PostgreSQL schema `incident_management` and a separate Alembic version table. Sprint 4 adds `diagnostic_runs`, `diagnostic_checks`, and `recovery_policies`, and enriches `recovery_attempts` with policy/diagnostic references, request identity, idempotency, bounded execution evidence, and failure detail. Existing Sprint 1–3 migrations and booking schema remain unchanged. See [database schema](docs/database-schema.md).
-
-## Metrics catalogue
-
-Incident-service keeps its existing alert, lifecycle, database, readiness, duration, and application-info metrics and adds:
-
-| Metric | Controlled labels |
+| Command | Validation |
 | --- | --- |
-| `cloudops_incident_diagnostic_runs_total` | level, status |
-| `cloudops_incident_diagnostic_checks_total` | category, status |
-| `cloudops_incident_probable_causes_total` | probable_cause, confidence |
-| `cloudops_incident_recovery_policy_recommendations_total` | action_type, risk_level |
-| `cloudops_incident_recovery_attempts_total` | action_type, status |
-| `cloudops_incident_recovery_duration_seconds` | action_type |
-| `cloudops_incident_verification_checks_total` | check_name, status |
-| `cloudops_incident_recovery_orchestrations_total` | trigger_type, result |
-| `cloudops_incident_recovery_eligibility_total` | result, reason |
-| `cloudops_incident_recovery_retries_total` | result |
-| `cloudops_incident_recovery_lock_events_total` | result |
-| `cloudops_incident_recovery_circuit_state` | service, environment, state |
-| `cloudops_incident_recovery_cooldown_active` | service, environment |
-| `cloudops_incident_maintenance_mode` | service, environment |
-| `cloudops_incident_recovery_success_rate` | service, environment |
-| `cloudops_incident_mttd_seconds`, `mtta`, `mttr` | service, severity |
-| `cloudops_incident_notifications_total` | channel, event_type, result |
+| `make validate-repository` | Required files, tracked-file hygiene, Python/YAML/JSON syntax, whitespace, Compose |
+| `make lint` | Ruff correctness and maintainability rules across Python code |
+| `make format-check` | Ruff format check for the new Sprint 6 scripts without rewriting stable legacy modules |
+| `make static-security` | Bandit medium/high application and script findings |
+| `make secret-scan` | Gitleaks full Git history with redacted output |
+| `make dependency-audit` | pip-audit for all three runtime requirement files |
+| `make container-scan` | Build three runtime images and scan exported archives for OS/library HIGH/CRITICAL findings |
+| `make validate-observability` | Structural validator plus Prometheus and Alertmanager native tools |
+| `make test-all` | Three isolated multi-stage test images; 165 tests |
+| `make ci-local` | Repository, code, security, dependency, observability, Compose, and test gates |
+| `make e2e-smoke` | Guarded seven-service startup/core checks/safe shutdown |
+| `make e2e-full` | Smoke plus live booking/incident/diagnostic and deterministic recovery safety matrix |
+| `make release-check` | Full local CI-equivalent gate except image/E2E scans |
+| `make verify-all` | Release gate, Trivy, and full E2E |
 
-Recovery-agent provides:
+`make container-scan` and GitHub Actions use the immutable, digest-pinned `aquasec/trivy:0.72.0` image against exported archives; the scanner never receives the Docker socket. `make secret-scan`, `prometheus-check`, and `alertmanager-check` use digest-pinned Docker tools as well.
 
-| Metric | Controlled labels |
-| --- | --- |
-| `cloudops_recovery_agent_actions_total` | action, result |
-| `cloudops_recovery_agent_action_duration_seconds` | action |
-| `cloudops_recovery_agent_application_info` | service, version, environment |
-
-Incident IDs, fingerprints, raw exceptions, tokens, URLs, and user input are not labels.
-
-## Tests and validation
+Direct script commands:
 
 ```bash
-make test
-make incident-test
-make diagnostics-test
-make recovery-agent-test
-make orchestration-test
-make prometheus-check
-make alertmanager-check
-make verify
-make smoke-test
+python scripts/validate_repository.py
+python scripts/validate_observability.py
+python scripts/audit_dependencies.py --output-dir artifacts/dependency-audit
+python scripts/e2e_verify.py --smoke
+python scripts/e2e_verify.py --full
 ```
 
-Equivalent service tests:
+## Test evidence
 
-```bash
-docker compose run --rm --no-deps booking-service python -m pytest
-docker compose run --rm --no-deps incident-service python -m pytest
-docker compose run --rm --no-deps recovery-agent python -m pytest
+The baseline and final service suites contain:
+
+| Suite | Tests |
+| --- | ---: |
+| booking-service | 39 |
+| incident-service | 120 |
+| recovery-agent | 6 |
+| **Total** | **165** |
+
+CI creates JUnit XML and coverage XML/terminal reports for each suite. Coverage is recorded as evidence without an invented pass threshold. The [final verification matrix](docs/final-verification-matrix.md) records module-level results, and [final validation evidence](docs/final-validation-evidence.md) records the exact local gates and remaining external evidence.
+
+## Demo scenarios
+
+The [step-by-step demo guide](docs/demo-guide.md) covers:
+
+1. startup and seven-service health;
+2. booking creation;
+3. dashboards, Prometheus, and Alertmanager;
+4. safe synthetic incident creation and deduplication;
+5. L1/L2 diagnostics and policy selection;
+6. explicitly approved manual recovery;
+7. narrowly eligible automatic recovery;
+8. cooldown, maintenance, high-load no-restart, circuit, notifications, and reliability;
+9. safe shutdown and volume preservation.
+
+The guarded full E2E combines live non-destructive API/observability checks with deterministic test-backed recovery scenarios. It does not corrupt PostgreSQL, delete containers/volumes, or force repeated live failures.
+
+## Project structure
+
+```text
+.
+|-- .github/workflows/ci.yml
+|-- docker-compose.yml
+|-- Makefile
+|-- pyproject.toml
+|-- requirements-ci.txt
+|-- scripts/
+|   |-- audit_dependencies.py
+|   |-- e2e_verify.py
+|   |-- validate_observability.py
+|   `-- validate_repository.py
+|-- services/
+|   |-- booking-service/
+|   |-- incident-service/
+|   `-- recovery-agent/
+|-- observability/
+|   |-- prometheus/
+|   |-- alertmanager/
+|   `-- grafana/
+`-- docs/
+    |-- runbooks/
+    |-- architecture.md
+    |-- demo-guide.md
+    |-- security.md
+    |-- production-readiness.md
+    `-- final-verification-matrix.md
 ```
 
-Safe live inspection:
+## API overview
 
-```bash
-docker compose ps
-curl --fail http://localhost:8000/health/ready
-curl --fail http://localhost:8100/health/ready
-docker compose exec -T recovery-agent python -c "import urllib.request; urllib.request.urlopen('http://localhost:8200/health/ready', timeout=3)"
-curl --fail http://localhost:9090/-/healthy
-curl --fail http://localhost:9093/-/healthy
-curl --fail http://localhost:3000/api/health
-docker compose logs --tail 100 incident-service
-docker compose logs --tail 100 recovery-agent
+Booking-service exposes `GET/POST /api/bookings`, `/health/live`, `/health/ready`, `/metrics`, and bounded development simulation routes.
+
+Incident-service groups its API under `/api/v1`:
+
+- `/alerts/alertmanager` for authenticated webhook batches;
+- `/incidents`, controlled lifecycle actions, comments, timeline, statistics;
+- `/incidents/{id}/diagnostics` and `/diagnostic-checks/{id}`;
+- `/recovery-policies` and read-only recommendation;
+- `/incidents/{id}/recovery-attempts` for the legacy explicit manual boundary;
+- `/incidents/{id}/orchestrate`, orchestration history, and due-retry processing;
+- `/recovery-state/booking-service` for circuit/cooldown/lock/maintenance;
+- `/notifications` and `/reliability`.
+
+The complete interactive catalogue is available in incident Swagger. Host-facing manual routes are unauthenticated only for isolated local development; they require real identity/RBAC/TLS before shared use.
+
+## Observability and incident lifecycle
+
+Prometheus scrapes the three application services every 15 seconds. Rules cover booking down, error rate, latency, readiness, database errors, recovery circuit, retries, orchestration failure, recovery-agent availability, recovery failure rate, and unrecovered critical incidents. Every rule has controlled severity/service/category labels and a versioned runbook.
+
+```text
+open -> acknowledged -> investigating -> mitigation_in_progress -> recovered -> resolved
+  |          |                 |                   |
+  +----------+-----------------+-------------------+-> escalated
+  `-> suppressed
 ```
 
-## Runbooks
+Invalid transitions return conflict responses. `resolved` and `suppressed` are terminal. Audit events capture actor, action, resource, previous/new state, bounded detail, and UTC time.
 
-- [Booking container unavailable](docs/runbooks/booking-container-unavailable.md)
-- [Database dependency failure](docs/runbooks/database-dependency-failure.md)
-- [High CPU/load](docs/runbooks/high-cpu-load.md)
-- [Repeated application failure](docs/runbooks/repeated-application-failure.md)
-- [Recovery-agent down](docs/runbooks/recovery-agent-down.md)
-- [Recovery circuit open](docs/runbooks/recovery-circuit-open.md)
-- [Retries exhausted](docs/runbooks/retries-exhausted.md)
-- [Recovery orchestration failed](docs/runbooks/recovery-orchestration-failed.md)
-- [Critical incident not recovered](docs/runbooks/critical-incident-not-recovered.md)
-- [Maintenance blocked recovery](docs/runbooks/maintenance-mode-blocked-recovery.md)
-- [Recovery lock contention](docs/runbooks/recovery-lock-contention.md)
-- Existing alert and incident runbooks remain applicable.
+## Diagnostics and recovery orchestration
 
-## Honest limitations and Sprint 6
+L1 checks application health, booking reads, incident database connectivity, booking dependency signal, internal DNS/TCP, bounded container evidence, recent incident context, safe configuration presence, and Prometheus traffic/5xx signals. L2 classifies booking unavailability, database dependency failure, application error pattern, resource pressure, legitimate load, repeated failure, or undetermined evidence.
 
-- FastAPI background tasks are a local handoff, not a distributed durable queue
-- PostgreSQL logical locking coordinates this single-host design, not multiple regions
-- Email is a persistence/logging stub; webhook delivery is optional and bounded
-- No production authentication/RBAC/TLS for host-facing manual APIs
-- Local shared secrets rather than a managed secret store
-- Docker socket access is isolated to recovery-agent but remains a powerful single-host trust boundary
-- In-memory agent replay cache; durable idempotency is enforced by incident-service/PostgreSQL
-- Local single-host Compose design; no cloud, Kubernetes, Terraform, or Ansible deployment
-- No AI/ML diagnosis, arbitrary command execution, shell access, Loki, or distributed tracing
+The orchestration state machine persists pending/evaluating/blocked/eligible/lock-wait/executing/verifying/succeeded/failed/escalated states. It writes an attempt before the agent call, processes one persisted retry at a time, releases locks on all handled paths, and records notifications and reliability measures. See [recovery orchestration](docs/recovery-orchestration.md), [automatic recovery](docs/automatic-recovery.md), [manual recovery](docs/manual-recovery.md), and [verification](docs/verification.md).
 
-Sprint 6 may add CI/CD, security scanning, GitHub/demo polish, and final portfolio documentation. It is not implemented here.
+## CI/CD and security scanning
+
+`.github/workflows/ci.yml` runs on pull requests, pushes to `main`, and manual dispatch with `contents: read` only and concurrency cancellation. Its required jobs are:
+
+1. repository validation;
+2. booking-service tests;
+3. incident-service tests;
+4. recovery-agent tests;
+5. Compose validation;
+6. observability validation;
+7. Ruff/Bandit static analysis;
+8. Gitleaks history scan;
+9. pip-audit dependency scan;
+10. Trivy matrix scan for three runtime images;
+11. final required summary.
+
+The workflow does not deploy, push images, require paid services, or use self-hosted runners. See [security design](docs/security.md), [SECURITY.md](SECURITY.md), and the [safe release checklist](docs/release-checklist.md).
+
+## Screenshots
+
+The repository intentionally provides a capture plan instead of committing stale or credential-bearing screenshots. Follow [docs/screenshots-checklist.md](docs/screenshots-checklist.md) for 22 recommended views, required visible evidence, and redaction guidance.
+
+## Limitations
+
+- Single-host Docker Compose; no Kubernetes, Terraform, AWS, GCP, or multi-region deployment
+- No TLS, SSO, production authentication/RBAC, managed secret storage, or network policy
+- Docker socket remains a high-trust boundary despite isolation and fixed APIs
+- FastAPI background automatic handoff, not a distributed durable queue/worker
+- PostgreSQL logical lock, not multi-node consensus or fencing
+- No backup/restore automation, database HA, scale/soak/chaos test, or formal SLO load model
+- Log delivery and email are local/stubbed; no enterprise paging provider
+- No AI/ML diagnosis, generic command execution, arbitrary remediation, or database repair
+- No formal compliance, signed release/provenance policy, or production patch SLO
+
+The [production-readiness review](docs/production-readiness.md) marks every major control implemented, partial, or absent.
+
+## Production roadmap
+
+1. Add TLS/mTLS, SSO, fine-grained RBAC, audit identity, and rate limiting.
+2. Replace local secrets with managed short-lived identities and rotation.
+3. Replace direct Docker socket actuation with a narrow signed-command executor or orchestrator API.
+4. Add durable queue/workers, leases, multi-node fencing, and idempotent resume.
+5. Separate database roles and add HA, encryption, backups, PITR, and restore drills.
+6. Integrate real paging/case systems and immutable audit export.
+7. Define booking SLIs/SLOs/error budgets and run load, soak, chaos, security, and DR tests.
+8. Add signed images, SBOM/provenance verification, patch SLAs, and governed exceptions.
+
+## Interview talking points and Sabre SRE alignment
+
+Strong discussion areas are why database/load cases do not restart, why recommendation and execution are separate, how durable idempotency/locking interact, why recovered differs from resolved, how metric cardinality is controlled, and how the Docker socket would be replaced in production.
+
+The project aligns with travel-technology SRE themes relevant to a company such as Sabre: booking-flow impact, Linux/container operations, monitoring and alerting, evidence-based triage, automation with guardrails, database dependency reasoning, measurable recovery, incident communication, and CI/security discipline. It does not claim access to or knowledge of Sabre's internal systems. See [resume and interview material](docs/resume-and-interview.md).
+
+## Usage note
+
+No open-source license file is currently included. Treat the repository as a personal demonstration project unless the owner adds an explicit license. Never use its local defaults or unauthenticated APIs for real passenger data or an internet-facing environment.

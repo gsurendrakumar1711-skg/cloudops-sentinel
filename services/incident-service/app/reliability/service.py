@@ -52,11 +52,15 @@ def update_reliability_measurement(
     measurement.resolved_at = incident.resolved_at
     measurement.mttd_seconds = _seconds(incident.detected_at, incident.starts_at)
     measurement.mtta_seconds = _seconds(incident.acknowledged_at, incident.detected_at)
-    if orchestration is not None and orchestration.started_at is not None:
-        if measurement.recovery_started_at is None:
-            measurement.recovery_started_at = orchestration.started_at
-        elif orchestration.started_at < measurement.recovery_started_at:
-            measurement.recovery_started_at = orchestration.started_at
+    if (
+        orchestration is not None
+        and orchestration.started_at is not None
+        and (
+            measurement.recovery_started_at is None
+            or orchestration.started_at < measurement.recovery_started_at
+        )
+    ):
+        measurement.recovery_started_at = orchestration.started_at
     if recovered_at is not None:
         measurement.recovered_at = recovered_at
     measurement.mttr_seconds = _seconds(measurement.recovered_at, incident.detected_at)
@@ -141,4 +145,3 @@ def reliability_summary(db: Session) -> dict[str, object]:
             else None
         ),
     }
-

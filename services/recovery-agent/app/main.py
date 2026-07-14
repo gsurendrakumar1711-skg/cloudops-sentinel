@@ -5,7 +5,7 @@ from time import perf_counter
 from typing import Annotated, Any
 
 import docker
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from starlette.responses import Response
 
@@ -53,8 +53,13 @@ def create_app(
         settings.recovery_agent_version,
         settings.recovery_agent_environment,
     )
-    client = docker_client or docker.from_env(
-        timeout=settings.recovery_agent_docker_timeout_seconds
+    client = (
+        docker_client
+        if docker_client is not None
+        else docker.from_env(
+            timeout=settings.recovery_agent_docker_timeout_seconds,
+            version=settings.recovery_agent_docker_api_version,
+        )
     )
     controller = BookingContainerController(client, settings)
     idempotency = IdempotencyStore()

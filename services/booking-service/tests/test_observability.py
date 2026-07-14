@@ -8,8 +8,6 @@ from sqlalchemy.exc import OperationalError
 
 from app.main import create_app
 from app.observability.metrics import (
-    BOOKING_OPERATIONS,
-    HTTP_REQUESTS,
     REGISTRY,
     observe_database_error,
 )

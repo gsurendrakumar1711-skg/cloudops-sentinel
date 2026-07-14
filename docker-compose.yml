@@ -1,6 +1,12 @@
+x-bounded-logging: &bounded-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
     environment:
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
@@ -16,10 +22,12 @@ services:
       retries: 10
       start_period: 5s
     restart: unless-stopped
+    logging: *bounded-logging
 
   booking-service:
     build:
       context: ./services/booking-service
+      target: runtime
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
@@ -45,10 +53,21 @@ services:
       retries: 5
       start_period: 10s
     restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    logging: *bounded-logging
 
   recovery-agent:
     build:
       context: ./services/recovery-agent
+      target: runtime
     environment:
       RECOVERY_AGENT_SERVICE_NAME: ${RECOVERY_AGENT_SERVICE_NAME:-recovery-agent}
       RECOVERY_AGENT_VERSION: ${RECOVERY_AGENT_VERSION:-0.4.0}
@@ -56,6 +75,7 @@ services:
       RECOVERY_AGENT_TOKEN: ${RECOVERY_AGENT_TOKEN:?set RECOVERY_AGENT_TOKEN in .env}
       RECOVERY_AGENT_COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME:-cloudops-sentinel}
       RECOVERY_AGENT_MAX_LOG_LINES: ${RECOVERY_AGENT_MAX_LOG_LINES:-50}
+      RECOVERY_AGENT_DOCKER_API_VERSION: ${RECOVERY_AGENT_DOCKER_API_VERSION:-1.41}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     expose:
       - "8200"
@@ -76,14 +96,20 @@ services:
     privileged: false
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:size=64m,mode=1777
+    init: true
+    pids_limit: 128
     restart: unless-stopped
+    logging: *bounded-logging
 
   incident-service:
     build:
       context: ./services/incident-service
+      target: runtime
     environment:
       INCIDENT_SERVICE_NAME: ${INCIDENT_SERVICE_NAME:-incident-service}
       INCIDENT_SERVICE_VERSION: ${INCIDENT_SERVICE_VERSION:-0.5.0}
@@ -139,9 +165,19 @@ services:
       retries: 5
       start_period: 10s
     restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    logging: *bounded-logging
 
   alertmanager:
-    image: prom/alertmanager:v0.32.1
+    image: prom/alertmanager:v0.32.1@sha256:51a825c2a40acc3e338fdd00d622e01ec090f72be2b3ea46be0839cd47a4d286
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
@@ -172,9 +208,10 @@ services:
       retries: 5
       start_period: 10s
     restart: unless-stopped
+    logging: *bounded-logging
 
   prometheus:
-    image: prom/prometheus:v3.11.3
+    image: prom/prometheus:v3.11.3@sha256:e4254400b85610324913f0dc4acf92603d9984e7519414c5a12811aa6146acc3
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
@@ -203,9 +240,10 @@ services:
       retries: 5
       start_period: 10s
     restart: unless-stopped
+    logging: *bounded-logging
 
   grafana:
-    image: grafana/grafana:13.0.2
+    image: grafana/grafana:13.0.2@sha256:5dad0df181cb644a14e13617b913b261a54f7d4fd4510721dba420929f35bea2
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin-local-only}
@@ -230,6 +268,7 @@ services:
       retries: 10
       start_period: 20s
     restart: unless-stopped
+    logging: *bounded-logging
 
 volumes:
   postgres_data:
